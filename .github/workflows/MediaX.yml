@@ -19,9 +19,7 @@ jobs:
 
     steps:
 
-      # --------------------------------------------------
-      # 1. Checkout repository
-      # --------------------------------------------------
+      # 1. Checkout
       - name: Checkout MediaX Packages
         uses: actions/checkout@v4
         with:
@@ -29,86 +27,77 @@ jobs:
           ref: master
           fetch-depth: 1
 
-      # --------------------------------------------------
       # 2. Install dependencies
-      # --------------------------------------------------
-      - name: Install Build Dependencies
+      - name: Install Dependencies
         run: |
           set -euo pipefail
 
           sudo apt-get update
 
           sudo apt-get install -y \
-            git \
-            curl \
-            wget \
-            zip \
-            unzip \
-            rsync \
-            jq \
-            python3 \
-            apparmor \
-            apparmor-utils
+            git curl wget zip unzip rsync jq \
+            python3 apparmor apparmor-utils
 
-      # --------------------------------------------------
-      # 3. Fix Bootstrap source
-      # --------------------------------------------------
-      - name: Fix MediaX Bootstrap Source
+      # 3. Repair Bootstrap source
+      - name: Repair Bootstrap Source
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           path = Path("scripts/build-bootstraps.sh")
           source = path.read_text()
 
-          old_block = (
-              '\tfor TERMUX_ARCH in "${TERMUX_ARCHITECTURES[@]}"; do\n'
-              '\t\ttermux_step_handle_buildarch\n'
-              '\t\tif [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'
+          directory_code = (
+              'package_arch="$TERMUX_ARCH"\n'
+              'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"\n'
+              'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"\n'
+              'if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then\n'
+              '    rm -rf -- "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n'
+              'fi\n'
+              'ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"'
           )
 
-          new_block = (
-              '\tfor TERMUX_ARCH in "${TERMUX_ARCHITECTURES[@]}"; do\n'
-              '\t\ttermux_step_handle_buildarch\n'
-              '\t\tpackage_arch="$TERMUX_ARCH"\n'
-              '\t\tTERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"\n'
-              '\t\tmkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"\n'
-              '\t\tif [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then\n'
-              '\t\t\trm -rf -- "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n'
-              '\t\tfi\n'
-              '\t\tln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n'
-              '\t\tif [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'
-          )
+          if 'package_arch="$TERMUX_ARCH"' not in source:
+              pattern = r'(?m)^([ \t]*)termux_step_handle_buildarch[ \t]*$'
 
-          if old_block in source:
-              source = source.replace(old_block, new_block, 1)
-              print("Architecture directory initialization added.")
+              def insert_directory(match):
+                  indent = match.group(1)
+                  return (
+                      match.group(0)
+                      + "\n"
+                      + "\n".join(
+                          indent + line
+                          for line in directory_code.splitlines()
+                      )
+                  )
 
-          elif new_block in source:
-              print("Architecture directory initialization already exists.")
-
-          else:
-              raise SystemExit(
-                  "ERROR: Bootstrap architecture loop did not match."
+              source, count = re.subn(
+                  pattern,
+                  insert_directory,
+                  source,
+                  count=1
               )
 
-          old_call = (
-              'add_termux_bootstrap_second_stage_files "$package_arch"'
-          )
+              if count != 1:
+                  raise SystemExit(
+                      "ERROR: Could not locate architecture handler."
+                  )
 
-          new_call = (
-              'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"'
-          )
+              print("Architecture directory initialization added.")
+          else:
+              print("Architecture directory initialization already exists.")
+
+          old_call = 'add_termux_bootstrap_second_stage_files "$package_arch"'
+          new_call = 'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"'
 
           if old_call in source:
               source = source.replace(old_call, new_call, 1)
-              print("Second-stage architecture argument fixed.")
-
+              print("Second-stage architecture variable fixed.")
           elif new_call in source:
-              print("Second-stage architecture argument already fixed.")
-
+              print("Second-stage architecture variable already fixed.")
           else:
               raise SystemExit(
                   "ERROR: Second-stage function call not found."
@@ -116,61 +105,39 @@ jobs:
 
           path.write_text(source)
 
-          # Verify all required source changes.
-          checks = [
+          required = [
               'package_arch="$TERMUX_ARCH"',
               'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"',
               'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"',
-              'ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"',
               'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"',
           ]
 
-          for item in checks:
+          for item in required:
               if item not in source:
                   raise SystemExit("ERROR: Missing source fix: " + item)
 
-          if old_call in source:
-              raise SystemExit("ERROR: Old second-stage call remains.")
-
-          print("Bootstrap source verification: PASSED")
+          print("Bootstrap source repair: PASSED")
           PY
 
           bash -n scripts/build-bootstraps.sh
 
-          echo "Bootstrap Bash syntax: PASSED"
+          echo "Bootstrap syntax: PASSED"
 
-      # --------------------------------------------------
-      # 4. Fix Docker UID/GID mapping
-      # --------------------------------------------------
-      - name: Fix Docker Repository Permissions
+      # 4. Repair Docker UID/GID mapping
+      - name: Repair Docker UID GID Mapping
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
+          import re
 
           path = Path("scripts/run-docker.sh")
           source = path.read_text()
 
-          start_marker = "__change_builder_uid_gid() {"
-          end_marker = "__change_container_pid_max() {"
-
-          start = source.find(start_marker)
-
-          if start < 0:
-              raise SystemExit("ERROR: UID/GID function not found.")
-
-          end = source.find(end_marker, start)
-
-          if end < 0:
-              raise SystemExit("ERROR: Docker PID function not found.")
-
-          new_function = r'''__change_builder_uid_gid() {
+          function = r'''__change_builder_uid_gid() {
               if [ "$UNAME" != Darwin ]; then
-                  local HOST_UID
-                  local HOST_GID
-                  local BUILDER_UID
-                  local BUILDER_GID
+                  local HOST_UID HOST_GID BUILDER_UID BUILDER_GID
 
                   HOST_UID="$(id -u)"
                   HOST_GID="$(id -g)"
@@ -183,7 +150,7 @@ jobs:
                   BUILDER_GID="$($SUDO docker exec "$CONTAINER_NAME" id -g builder)"
 
                   if [ "$HOST_UID" != "$BUILDER_UID" ] || [ "$HOST_GID" != "$BUILDER_GID" ]; then
-                      echo "Synchronizing Docker builder UID/GID with host..."
+                      echo "Synchronizing Docker builder UID/GID..."
 
                       $SUDO docker exec "$CONTAINER_NAME" sudo chown -R "$HOST_UID:$HOST_GID" "$CONTAINER_HOME_DIR" /data
 
@@ -197,38 +164,46 @@ jobs:
 
                       $SUDO docker exec "$CONTAINER_NAME" sudo chown -R "$HOST_UID:$HOST_GID" "$CONTAINER_HOME_DIR" /data
 
-                      echo "Docker builder UID/GID synchronization completed."
+                      echo "Docker UID/GID synchronization completed."
                   else
-                      echo "Docker builder UID/GID already matches host."
+                      echo "Docker UID/GID already matches host."
                   fi
               fi
           }
 
           '''
 
-          source = (
-              source[:start]
-              + new_function
-              + source[end:]
+          pattern = (
+              r'(?ms)^__change_builder_uid_gid\(\) \{\n'
+              r'.*?'
+              r'^\}\n(?=__change_container_pid_max\(\) \{)'
           )
+
+          source, count = re.subn(
+              pattern,
+              lambda _: function,
+              source,
+              count=1
+          )
+
+          if count != 1:
+              raise SystemExit(
+                  "ERROR: Could not safely replace Docker UID/GID function."
+              )
 
           path.write_text(source)
 
-          print("Docker UID/GID mapping updated.")
+          print("Docker UID/GID mapping repaired.")
           PY
 
           bash -n scripts/run-docker.sh
 
           echo "Docker script syntax: PASSED"
 
-      # --------------------------------------------------
-      # 5. Verify patched files
-      # --------------------------------------------------
-      - name: Verify MediaX Source Fixes
+      # 5. Verify source
+      - name: Verify All Source Fixes
         run: |
           set -euo pipefail
-
-          echo "Checking Bootstrap source..."
 
           grep -Fq \
             'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"' \
@@ -238,66 +213,112 @@ jobs:
             'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"' \
             scripts/build-bootstraps.sh
 
-          echo "Checking Docker UID/GID mapping..."
-
-          grep -Fq \
-            'BUILDER_GID="$($SUDO docker exec "$CONTAINER_NAME" id -g builder)"' \
-            scripts/run-docker.sh
-
           grep -Fq \
             'groupmod -o -g "$HOST_GID" builder' \
             scripts/run-docker.sh
 
-          echo "All source fixes verified."
+          bash -n scripts/build-bootstraps.sh
+          bash -n scripts/run-docker.sh
 
           git diff --check
 
-          echo "Git diff check: PASSED"
+          echo "All source fixes verified."
 
-      # --------------------------------------------------
-      # 6. Docker workspace permission test
-      # --------------------------------------------------
-      - name: Test Docker Repository Write Access
+      # 6. Initialize Docker
+      - name: Initialize Docker Builder
         run: |
           set -euo pipefail
 
-          echo "Starting Docker permission test..."
+          docker rm -f termux-package-builder 2>/dev/null || true
 
-          ./scripts/run-docker.sh \
-            bash -lc '
-              set -euo pipefail
+          ./scripts/run-docker.sh true
 
-              REPO="/home/builder/termux-packages"
-              TEST_FILE="$REPO/.mediax-write-test"
+          echo "Docker builder initialized."
 
-              echo "Builder identity:"
-              id
+      # 7. Verify full repository write access
+      - name: Test Full Repository Permissions
+        run: |
+          set -euo pipefail
 
-              echo "Repository permissions:"
-              stat -c "%U:%G %a %n" "$REPO"
+          ./scripts/run-docker.sh bash -lc '
+            set -euo pipefail
 
-              if [ ! -w "$REPO" ]; then
-                  echo "ERROR: Repository is not writable."
-                  exit 1
-              fi
+            REPO="/home/builder/termux-packages"
+            TEST_FILE="$REPO/.mediax-permission-test"
 
-              echo "MediaX permission test" > "$TEST_FILE"
+            echo "Builder identity:"
+            id
 
-              test -s "$TEST_FILE"
+            echo "Repository ownership:"
+            stat -c "%U:%G %a %n" "$REPO"
 
-              rm -f "$TEST_FILE"
+            test -w "$REPO"
 
-              echo "Docker repository write test: PASSED"
-            '
+            echo "MediaX permission test" > "$TEST_FILE"
 
-      # --------------------------------------------------
-      # 7. Build ARM64 Bootstrap
-      # --------------------------------------------------
+            test -s "$TEST_FILE"
+
+            rm -f "$TEST_FILE"
+
+            echo "Repository write permission: PASSED"
+          '
+
+      # 8. Verify Docker ZIP transfer
+      - name: Test Docker ZIP Transfer
+        run: |
+          set -euo pipefail
+
+          ./scripts/run-docker.sh bash -lc '
+            set -euo pipefail
+
+            python3 - <<'"'"'PY'"'"'
+          import zipfile
+
+          path = "/home/builder/termux-packages/.mediax-transfer-test.zip"
+
+          with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+              z.writestr(
+                  "test.txt",
+                  "MediaX Docker transfer test"
+              )
+
+          print("Docker ZIP creation: PASSED")
+          PY
+          '
+
+          docker cp \
+            termux-package-builder:/home/builder/termux-packages/.mediax-transfer-test.zip \
+            "$GITHUB_WORKSPACE/.mediax-transfer-test.zip"
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import zipfile
+
+          path = Path(".mediax-transfer-test.zip")
+
+          if not zipfile.is_zipfile(path):
+              raise SystemExit("ERROR: Invalid transferred ZIP.")
+
+          with zipfile.ZipFile(path) as archive:
+              content = archive.read("test.txt").decode()
+
+          if content != "MediaX Docker transfer test":
+              raise SystemExit("ERROR: ZIP content mismatch.")
+
+          path.unlink()
+
+          print("Docker-to-host ZIP transfer: PASSED")
+          PY
+
+          docker exec termux-package-builder \
+            rm -f /home/builder/termux-packages/.mediax-transfer-test.zip
+
+      # 9. Build ARM64 Bootstrap
       - name: Build MediaX ARM64 Bootstrap
         run: |
           set -euo pipefail
 
-          echo "Starting MediaX ARM64 Bootstrap build..."
+          echo "Starting ARM64 Bootstrap build..."
 
           ./scripts/run-docker.sh \
             ./scripts/build-bootstraps.sh \
@@ -305,11 +326,9 @@ jobs:
             --add python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync \
             -f
 
-          echo "Bootstrap build command completed."
+          echo "ARM64 Bootstrap build completed."
 
-      # --------------------------------------------------
-      # 8. Verify Bootstrap archive
-      # --------------------------------------------------
+      # 10. Verify Bootstrap
       - name: Verify ARM64 Bootstrap
         run: |
           set -euo pipefail
@@ -331,21 +350,15 @@ jobs:
               exit 1
           fi
 
-          echo "Testing ZIP integrity..."
-
           unzip -t "$FILE"
-
-          echo "Calculating SHA256..."
 
           sha256sum "$FILE"
 
-          echo "Bootstrap verification: PASSED"
-
           ls -lh "$FILE"
 
-      # --------------------------------------------------
-      # 9. Upload artifact
-      # --------------------------------------------------
+          echo "Bootstrap integrity: PASSED"
+
+      # 11. Upload artifact
       - name: Upload MediaX ARM64 Bootstrap
         uses: actions/upload-artifact@v4
         with:
