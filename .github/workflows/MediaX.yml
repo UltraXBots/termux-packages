@@ -130,10 +130,33 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           path = Path("scripts/run-docker.sh")
           source = path.read_text()
+
+          start_marker = "__change_builder_uid_gid() {"
+          end_marker = "__change_container_pid_max() {"
+
+          if source.count(start_marker) != 1:
+              raise SystemExit(
+                  "ERROR: Docker UID/GID function start is not unique."
+              )
+
+          if source.count(end_marker) != 1:
+              raise SystemExit(
+                  "ERROR: Docker PID function start is not unique."
+              )
+
+          start = source.find(start_marker)
+          end = source.find(
+              end_marker,
+              start + len(start_marker)
+          )
+
+          if start == -1 or end == -1 or end <= start:
+              raise SystemExit(
+                  "ERROR: Could not locate Docker function boundaries."
+              )
 
           function = r'''__change_builder_uid_gid() {
               if [ "$UNAME" != Darwin ]; then
@@ -173,23 +196,7 @@ jobs:
 
           '''
 
-          pattern = (
-              r'(?ms)^__change_builder_uid_gid\(\) \{\n'
-              r'.*?'
-              r'^\}\n(?=__change_container_pid_max\(\) \{)'
-          )
-
-          source, count = re.subn(
-              pattern,
-              lambda _: function,
-              source,
-              count=1
-          )
-
-          if count != 1:
-              raise SystemExit(
-                  "ERROR: Could not safely replace Docker UID/GID function."
-              )
+          source = source[:start] + function + source[end:]
 
           path.write_text(source)
 
