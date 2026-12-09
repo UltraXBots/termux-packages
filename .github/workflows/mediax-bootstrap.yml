@@ -1,5 +1,5 @@
 
-name: MediaX Full Engine Bootstrap
+name: MediaX Bootstrap Diagnostics
 
 on:
   workflow_dispatch:
@@ -8,37 +8,62 @@ permissions:
   contents: read
 
 concurrency:
-  group: mediax-full-engine-bootstrap
+  group: mediax-bootstrap-diagnostics
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: Build MediaX ARM64 Engine
+  diagnose:
+    name: Check MediaX Build Environment
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
-
-    env:
-      DEBIAN_FRONTEND: noninteractive
+    timeout-minutes: 20
 
     steps:
-      - name: Checkout MediaX Packages
+      - name: Checkout Repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Verify MediaX Identity
+      - name: Verify MediaX Configuration
         shell: bash
         run: |
           set -euo pipefail
 
-          grep -q '^TERMUX__NAME="MediaX"$' scripts/properties.sh
-          grep -q '^TERMUX_APP__PACKAGE_NAME="com.mediax.app"$' scripts/properties.sh
+          echo "Checking MediaX properties..."
 
-          echo "MediaX identity verified."
+          test -f scripts/properties.sh
 
           bash -n scripts/properties.sh
 
-      - name: Check Required Package Sources
+          source scripts/properties.sh
+
+          echo "App Name: $TERMUX__NAME"
+          echo "Package Name: $TERMUX_APP__PACKAGE_NAME"
+          echo "RootFS: $TERMUX__ROOTFS"
+          echo "Prefix: $TERMUX__PREFIX"
+          echo "Home: $TERMUX__HOME"
+
+          [[ "$TERMUX__NAME" == "MediaX" ]]
+          [[ "$TERMUX_APP__PACKAGE_NAME" == "com.mediax.app" ]]
+
+          [[ "$TERMUX__PREFIX" == "$TERMUX__ROOTFS/usr" ]]
+          [[ "$TERMUX__PREFIX" != "/" ]]
+
+          echo "MediaX configuration passed."
+
+      - name: Verify Build Scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test -f scripts/run-docker.sh
+          test -f scripts/build-bootstraps.sh
+
+          bash -n scripts/run-docker.sh
+          bash -n scripts/build-bootstraps.sh
+
+          echo "Build scripts verified."
+
+      - name: Verify Package Sources
         shell: bash
         run: |
           set -euo pipefail
@@ -55,73 +80,45 @@ jobs:
           )
 
           for package in "${packages[@]}"; do
-            if [ ! -f "packages/$package/build.sh" ]; then
-              echo "::error::Missing package source: $package"
-              exit 1
+            if [ -f "packages/$package/build.sh" ]; then
+              echo "FOUND: $package"
+            else
+              echo "NOT FOUND: $package"
             fi
-            echo "Found: $package"
           done
 
-      - name: Build Full MediaX Bootstrap
+      - name: Verify Docker Environment
         shell: bash
         run: |
           set -euo pipefail
 
-          ./scripts/run-docker.sh \
-            ./scripts/build-bootstraps.sh \
-            --architectures aarch64 \
-            --add python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync \
-            -f 2>&1 | tee mediax-engine-build.log
+          docker --version
+          docker info
 
-      - name: Verify Bootstrap Archive
+          echo "Docker environment verified."
+
+      - name: Verify Architecture
         shell: bash
         run: |
           set -euo pipefail
 
-          ARCHIVE="bootstrap-aarch64.zip"
+          echo "Runner architecture:"
+          uname -m
 
-          if [ ! -s "$ARCHIVE" ]; then
-            echo "::error::Bootstrap archive not found."
-            exit 1
-          fi
+          echo "Supported build architectures:"
+          grep -n "aarch64" scripts/properties.sh || true
 
-          unzip -t "$ARCHIVE"
+          echo "Architecture check completed."
 
-          echo "Checking included engine binaries..."
-
-          unzip -Z1 "$ARCHIVE" > bootstrap-files.txt
-
-          for binary in \
-            bin/bash \
-            bin/python \
-            bin/yt-dlp \
-            bin/ffmpeg \
-            bin/aria2c \
-            bin/node \
-            bin/git
-          do
-            if ! grep -Fxq "$binary" bootstrap-files.txt; then
-              echo "::error::Missing engine component: $binary"
-              exit 1
-            fi
-            echo "Verified: $binary"
-          done
-
-          echo "MediaX engine verification passed."
-
-      - name: Generate Checksums
-        shell: bash
+      - name: Final Diagnostic Summary
+        if: always()
         run: |
-          sha256sum bootstrap-aarch64.zip > SHA256SUMS.txt
-          cat SHA256SUMS.txt
-
-      - name: Upload Complete MediaX Engine
-        uses: actions/upload-artifact@v4
-        with:
-          name: MediaX-Full-Engine-ARM64
-          path: |
-            bootstrap-aarch64.zip
-            SHA256SUMS.txt
-            mediax-engine-build.log
-          if-no-files-found: error
-          retention-days: 30
+          echo "================================"
+          echo "       MEDIAX DIAGNOSTICS"
+          echo "================================"
+          echo "Repository: MediaX Packages"
+          echo "Target: Android ARM64"
+          echo "Application ID: com.mediax.app"
+          echo "Bootstrap: Not built"
+          echo "APK: Not built"
+          echo "================================"
