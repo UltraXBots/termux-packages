@@ -1,5 +1,5 @@
 
-name: MediaX Bootstrap Path Diagnostic
+name: MediaX Bootstrap Build
 
 on:
   workflow_dispatch:
@@ -7,73 +7,122 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: mediax-bootstrap-build
+  cancel-in-progress: false
+
 jobs:
-  diagnose:
-    name: Diagnose Bootstrap Paths
+  build:
+    name: Build MediaX ARM64 Bootstrap
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 360
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout MediaX Packages
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
 
-      - name: Check Host Configuration
+      - name: Verify MediaX Configuration
         shell: bash
         run: |
           set -euo pipefail
+
           source scripts/properties.sh
 
-          echo "=== HOST CONFIGURATION ==="
-          echo "APP: $TERMUX_APP__NAME"
-          echo "PACKAGE: $TERMUX_APP_PACKAGE"
-          echo "APP DATA: $TERMUX_APP__DATA_DIR"
-          echo "ROOTFS: $TERMUX__ROOTFS"
-          echo "PREFIX: $TERMUX_PREFIX"
-          echo "HOME: $TERMUX__HOME"
+          echo "App: $TERMUX__NAME"
+          echo "Package: $TERMUX_APP_PACKAGE"
+          echo "App data: $TERMUX_APP__DATA_DIR"
+          echo "Rootfs: $TERMUX__ROOTFS"
+          echo "Prefix: $TERMUX_PREFIX"
 
+          test "$TERMUX__NAME" = "MediaX"
           test "$TERMUX_APP_PACKAGE" = "com.mediax.app"
           test "$TERMUX__ROOTFS" = "/data/data/com.mediax.app/files"
           test "$TERMUX_PREFIX" = "/data/data/com.mediax.app/files/usr"
 
-      - name: Inspect Docker Environment
+          echo "MediaX configuration verified."
+
+      - name: Fix Bootstrap Architecture Directory
         shell: bash
         run: |
           set -euo pipefail
 
-          ./scripts/run-docker.sh bash -lc '
-            set -euo pipefail
-            source scripts/properties.sh
+          python3 - <<'PY'
+          from pathlib import Path
 
-            echo "=== DOCKER CONFIGURATION ==="
-            echo "USER: $(id)"
-            echo "PWD: $(pwd)"
-            echo "HOME: $HOME"
-            echo "APP: $TERMUX_APP__NAME"
-            echo "PACKAGE: $TERMUX_APP_PACKAGE"
-            echo "APP DATA: $TERMUX_APP__DATA_DIR"
-            echo "ROOTFS: $TERMUX__ROOTFS"
-            echo "BASE DIR: $TERMUX_BASE_DIR"
-            echo "PREFIX: $TERMUX_PREFIX"
-            echo "TERMUX TOPDIR: $TERMUX_TOPDIR"
+          path = Path("scripts/build-bootstraps.sh")
+          content = path.read_text()
 
-            echo "=== PATH SAFETY CHECK ==="
+          old = '''termux_step_handle_buildarch
+          if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'''
 
-            test "$TERMUX_APP_PACKAGE" = "com.mediax.app"
-            test "$TERMUX__ROOTFS" = "/data/data/com.mediax.app/files"
-            test "$TERMUX_PREFIX" = "/data/data/com.mediax.app/files/usr"
-            test "$TERMUX_BASE_DIR" = "/data/data/com.mediax.app/files"
+          new = '''termux_step_handle_buildarch
 
-            echo "All Docker paths are valid."
-          '
+          # Initialize architecture-specific built package directory.
+          TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${TERMUX_ARCH}"
 
-      - name: Inspect Cleanup Commands
+          mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"
+
+          # Recreate the shared symlink safely.
+          if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then
+              rm -rf "$TERMUX_BUILT_PACKAGES_DIRECTORY"
+          fi
+
+          ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"
+
+          # Force rebuild only after the directory is initialized.
+          if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'''
+
+          count = content.count(old)
+
+          if count != 1:
+              raise SystemExit(
+                  f"Expected exactly one patch location, found: {count}"
+              )
+
+          path.write_text(content.replace(old, new, 1))
+
+          print("Bootstrap architecture directory fix applied.")
+          PY
+
+          grep -n -A18 -B2 \
+            'Initialize architecture-specific built package directory' \
+            scripts/build-bootstraps.sh
+
+      - name: Build ARM64 Bootstrap
         shell: bash
         run: |
-          echo "=== CLEANUP REFERENCES ==="
-          grep -nE 'rm .*TERMUX|TERMUX.*rm ' \
-            build-package.sh \
-            scripts/build/termux_step_setup_variables.sh \
-            scripts/build/termux_step_cleanup_packages.sh \
-            scripts/clean.sh 2>/dev/null || true
+          set -euo pipefail
 
-          echo "Diagnostic completed. Bootstrap was NOT built."
+          ./scripts/run-docker.sh \
+            ./scripts/build-bootstraps.sh \
+            --architectures aarch64 \
+            -f
+
+          test -s bootstrap-aarch64.zip
+
+          echo "MediaX ARM64 Bootstrap created successfully."
+          ls -lh bootstrap-aarch64.zip
+
+      - name: Upload MediaX Bootstrap
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaX-Bootstrap-aarch64
+          path: bootstrap-aarch64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+      - name: Build Summary
+        if: always()
+        shell: bash
+        run: |
+          echo "=================================="
+          echo "          MEDIAX BUILD"
+          echo "=================================="
+          echo "Architecture: aarch64"
+          echo "Package: com.mediax.app"
+          echo "Bootstrap: bootstrap-aarch64.zip"
+          echo "APK: NOT BUILT"
+          echo "=================================="
