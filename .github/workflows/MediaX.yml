@@ -17,9 +17,6 @@ runs-on: ubuntu-24.04
 timeout-minutes: 360
 
 steps:
-  # --------------------------------------------------
-  # 1. CHECKOUT
-  # --------------------------------------------------
   - name: Checkout Packages Repository
     uses: actions/checkout@v4
     with:
@@ -27,33 +24,19 @@ steps:
       ref: master
       fetch-depth: 1
 
-  # --------------------------------------------------
-  # 2. WORKSPACE PERMISSIONS
-  # --------------------------------------------------
   - name: Grant Workspace Permissions
     shell: bash
     run: |
       set -euo pipefail
-
-      echo "=== Workspace before permission repair ==="
-      ls -ld "$GITHUB_WORKSPACE"
-
+      echo "Workspace: $GITHUB_WORKSPACE"
       sudo chmod -R a+rwX "$GITHUB_WORKSPACE"
       sudo chmod a+rwx "$GITHUB_WORKSPACE"
-
-      echo "=== Workspace after permission repair ==="
-      ls -ld "$GITHUB_WORKSPACE"
-
       echo "Workspace permissions prepared."
 
-  # --------------------------------------------------
-  # 3. VERIFY MEDIAX CONFIGURATION
-  # --------------------------------------------------
   - name: Verify MediaX Configuration
     shell: bash
     run: |
       set -euo pipefail
-
       source scripts/properties.sh
 
       test "$TERMUX__NAME" = "MediaX"
@@ -63,9 +46,6 @@ steps:
 
       echo "MediaX configuration verified."
 
-  # --------------------------------------------------
-  # 4. REPAIR BOOTSTRAP SOURCE
-  # --------------------------------------------------
   - name: Repair Bootstrap Script
     shell: bash
     run: |
@@ -117,7 +97,6 @@ steps:
       lines[index:index] = repair
 
       call = 'add_termux_bootstrap_second_stage_files "$package_arch"'
-
       call_matches = [
           i for i, line in enumerate(lines)
           if line.strip() == call
@@ -129,24 +108,15 @@ steps:
           )
 
       i = call_matches[0]
-
-      lines[i] = lines[i].replace(
-          '"$package_arch"',
-          '"$TERMUX_ARCH"'
-      )
+      lines[i] = lines[i].replace('"$package_arch"', '"$TERMUX_ARCH"')
 
       path.write_text("".join(lines))
-
       print("Both Bootstrap source fixes applied.")
       PY
 
       bash -n scripts/build-bootstraps.sh
-
       echo "Bootstrap source syntax verified."
 
-  # --------------------------------------------------
-  # 5. REAL DOCKER ZIP PERMISSION TEST
-  # --------------------------------------------------
   - name: Test Docker ZIP Write and Host Read
     shell: bash
     run: |
@@ -161,10 +131,7 @@ steps:
 
       ./scripts/run-docker.sh bash -lc '
         set -euo pipefail
-
         cd /home/builder/termux-packages
-
-        echo "Docker builder identity:"
         id
 
         python3 -c "
@@ -181,8 +148,7 @@ steps:
           /home/builder/termux-packages/.mediax-permission-test.zip
 
         test -s /home/builder/termux-packages/.mediax-permission-test.zip
-
-        echo "Docker ZIP creation and move successful."
+        echo "Docker ZIP move successful."
       '
 
       echo "=== STEP 3: Verify ZIP from GitHub Runner ==="
@@ -197,35 +163,27 @@ steps:
 
       with zipfile.ZipFile(path, "r") as archive:
           bad_file = archive.testzip()
-
           if bad_file:
               raise SystemExit(f"ZIP integrity failed: {bad_file}")
 
           content = archive.read("proof.txt")
-
           if content != b"MediaX Docker write test":
               raise SystemExit("ZIP content verification failed.")
 
       print("ZIP integrity: PASSED")
       print("ZIP content: PASSED")
-      print("GitHub Runner can read Docker-created ZIP: PASSED")
+      print("Host read: PASSED")
       PY
 
       echo "=== STEP 4: SHA256 ==="
       sha256sum "$TEST_PATH"
 
       echo "=== STEP 5: Delete test ZIP ==="
-
       rm -f "$TEST_PATH"
-
       test ! -e "$TEST_PATH"
 
-      echo "Test ZIP deleted successfully."
       echo "ALL PERMISSION TESTS PASSED."
 
-  # --------------------------------------------------
-  # 6. BUILD ARM64 BOOTSTRAP
-  # --------------------------------------------------
   - name: Build ARM64 Bootstrap
     shell: bash
     run: |
@@ -238,33 +196,23 @@ steps:
         --architectures aarch64 \
         -f
 
-      echo "Checking final Bootstrap ZIP..."
-
       test -s bootstrap-aarch64.zip
 
       python3 - <<'PY'
       import zipfile
 
       path = "bootstrap-aarch64.zip"
-
       with zipfile.ZipFile(path, "r") as archive:
           bad_file = archive.testzip()
-
           if bad_file:
               raise SystemExit(f"Bootstrap ZIP corrupted: {bad_file}")
 
       print("Bootstrap ZIP integrity verified.")
       PY
 
-      echo "Bootstrap successfully created."
       ls -lh bootstrap-aarch64.zip
-
-      echo "SHA256:"
       sha256sum bootstrap-aarch64.zip
 
-  # --------------------------------------------------
-  # 7. UPLOAD FINAL BOOTSTRAP
-  # --------------------------------------------------
   - name: Upload Bootstrap Artifact
     uses: actions/upload-artifact@v4
     with:
