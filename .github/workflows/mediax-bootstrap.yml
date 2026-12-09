@@ -1,0 +1,127 @@
+
+name: MediaX Full Engine Bootstrap
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mediax-full-engine-bootstrap
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build MediaX ARM64 Engine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
+    env:
+      DEBIAN_FRONTEND: noninteractive
+
+    steps:
+      - name: Checkout MediaX Packages
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Verify MediaX Identity
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          grep -q '^TERMUX__NAME="MediaX"$' scripts/properties.sh
+          grep -q '^TERMUX_APP__PACKAGE_NAME="com.mediax.app"$' scripts/properties.sh
+
+          echo "MediaX identity verified."
+
+          bash -n scripts/properties.sh
+
+      - name: Check Required Package Sources
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          packages=(
+            python-yt-dlp
+            ffmpeg
+            aria2
+            git
+            openssh
+            jq
+            nodejs
+            rsync
+          )
+
+          for package in "${packages[@]}"; do
+            if [ ! -f "packages/$package/build.sh" ]; then
+              echo "::error::Missing package source: $package"
+              exit 1
+            fi
+            echo "Found: $package"
+          done
+
+      - name: Build Full MediaX Bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ./scripts/run-docker.sh \
+            ./scripts/build-bootstraps.sh \
+            --architectures aarch64 \
+            --add python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync \
+            -f 2>&1 | tee mediax-engine-build.log
+
+      - name: Verify Bootstrap Archive
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ARCHIVE="bootstrap-aarch64.zip"
+
+          if [ ! -s "$ARCHIVE" ]; then
+            echo "::error::Bootstrap archive not found."
+            exit 1
+          fi
+
+          unzip -t "$ARCHIVE"
+
+          echo "Checking included engine binaries..."
+
+          unzip -Z1 "$ARCHIVE" > bootstrap-files.txt
+
+          for binary in \
+            bin/bash \
+            bin/python \
+            bin/yt-dlp \
+            bin/ffmpeg \
+            bin/aria2c \
+            bin/node \
+            bin/git
+          do
+            if ! grep -Fxq "$binary" bootstrap-files.txt; then
+              echo "::error::Missing engine component: $binary"
+              exit 1
+            fi
+            echo "Verified: $binary"
+          done
+
+          echo "MediaX engine verification passed."
+
+      - name: Generate Checksums
+        shell: bash
+        run: |
+          sha256sum bootstrap-aarch64.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload Complete MediaX Engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaX-Full-Engine-ARM64
+          path: |
+            bootstrap-aarch64.zip
+            SHA256SUMS.txt
+            mediax-engine-build.log
+          if-no-files-found: error
+          retention-days: 30
