@@ -32,17 +32,47 @@ jobs:
           echo "Package: ${TERMUX_APP_PACKAGE:-not-set}"
           echo "Prefix: ${TERMUX_PREFIX:-not-set}"
 
-          if [ "${TERMUX_APP_PACKAGE:-}" != "com.mediax.app" ]; then
-            echo "ERROR: Incorrect package name!"
-            exit 1
-          fi
-
-          if [ "${TERMUX_PREFIX:-}" != "/data/data/com.mediax.app/files/usr" ]; then
-            echo "ERROR: Incorrect Termux prefix!"
-            exit 1
-          fi
+          test "${TERMUX_APP_PACKAGE:-}" = "com.mediax.app"
+          test "${TERMUX_PREFIX:-}" = "/data/data/com.mediax.app/files/usr"
 
           echo "MediaX configuration verified."
+
+      - name: Prepare Docker for GitHub Actions
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("scripts/run-docker.sh")
+          source = path.read_text()
+
+          old_security = 'SEC_OPT=" --security-opt seccomp=$REPOROOT/scripts/profile.json --security-opt apparmor=_custom-termux-package-builder-$CONTAINER_NAME --cap-add CAP_SYS_ADMIN --device /dev/fuse"'
+          new_security = 'SEC_OPT=""'
+
+          if old_security not in source:
+              raise SystemExit("Could not find Docker security options in run-docker.sh")
+
+          source = source.replace(old_security, new_security, 1)
+
+          marker = "load_apparmor_profile() {"
+          if marker not in source:
+              raise SystemExit("Could not find AppArmor loader in run-docker.sh")
+
+          source = source.replace(
+              marker,
+              '# GitHub Actions runner workaround: skip custom AppArmor profile loading.\n'
+              'APPARMOR_PARSER=""\n'
+              + marker,
+              1
+          )
+
+          path.write_text(source)
+          PY
+
+          echo "Patched run-docker.sh for GitHub Actions."
+          grep -n 'SEC_OPT=\|APPARMOR_PARSER=""' scripts/run-docker.sh
 
       - name: Build ARM64 Bootstrap
         shell: bash
@@ -59,20 +89,18 @@ jobs:
         run: |
           set -euo pipefail
 
-          ARCHIVE="bootstrap-aarch64.zip"
-
-          if [ ! -s "$ARCHIVE" ]; then
-            echo "ERROR: Bootstrap archive was not generated."
-            echo "Generated ZIP files:"
+          if [ ! -s "bootstrap-aarch64.zip" ]; then
+            echo "ERROR: Bootstrap archive not found."
+            echo "Repository files:"
             find . -maxdepth 3 -type f -name "*.zip" -print
             exit 1
           fi
 
           mkdir -p bootstrap-artifacts
-          cp "$ARCHIVE" bootstrap-artifacts/
+          cp bootstrap-aarch64.zip bootstrap-artifacts/
 
-          echo "Bootstrap archive:"
-          ls -lh bootstrap-artifacts/
+          echo "Bootstrap archive created:"
+          ls -lh bootstrap-artifacts/bootstrap-aarch64.zip
 
       - name: Upload Bootstrap Artifact
         uses: actions/upload-artifact@v4
