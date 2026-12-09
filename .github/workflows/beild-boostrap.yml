@@ -8,7 +8,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: mediax-bootstrap-build
+  group: mediax-bootstrap
   cancel-in-progress: false
 
 jobs:
@@ -18,23 +18,18 @@ jobs:
     timeout-minutes: 360
 
     steps:
-      - name: Checkout MediaX Packages
+      - name: Checkout Packages Repository
         uses: actions/checkout@v4
         with:
+          repository: UltraXBots/termux-packages
+          ref: master
           fetch-depth: 1
 
       - name: Verify MediaX Configuration
         shell: bash
         run: |
           set -euo pipefail
-
           source scripts/properties.sh
-
-          echo "App: $TERMUX__NAME"
-          echo "Package: $TERMUX_APP_PACKAGE"
-          echo "App data: $TERMUX_APP__DATA_DIR"
-          echo "Rootfs: $TERMUX__ROOTFS"
-          echo "Prefix: $TERMUX_PREFIX"
 
           test "$TERMUX__NAME" = "MediaX"
           test "$TERMUX_APP_PACKAGE" = "com.mediax.app"
@@ -43,7 +38,7 @@ jobs:
 
           echo "MediaX configuration verified."
 
-      - name: Fix Bootstrap Architecture Directory
+      - name: Repair Bootstrap Script
         shell: bash
         run: |
           set -euo pipefail
@@ -52,42 +47,77 @@ jobs:
           from pathlib import Path
 
           path = Path("scripts/build-bootstraps.sh")
-          content = path.read_text()
+          lines = path.read_text().splitlines(keepends=True)
 
-          old = '''termux_step_handle_buildarch
-          if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'''
+          # Find the force-build condition regardless of indentation.
+          matches = [
+              i for i, line in enumerate(lines)
+              if line.strip() == 'if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'
+          ]
 
-          new = '''termux_step_handle_buildarch
-
-          # Initialize architecture-specific built package directory.
-          TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${TERMUX_ARCH}"
-
-          mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"
-
-          # Recreate the shared symlink safely.
-          if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then
-              rm -rf "$TERMUX_BUILT_PACKAGES_DIRECTORY"
-          fi
-
-          ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"
-
-          # Force rebuild only after the directory is initialized.
-          if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'''
-
-          count = content.count(old)
-
-          if count != 1:
+          if len(matches) != 1:
               raise SystemExit(
-                  f"Expected exactly one patch location, found: {count}"
+                  f"Expected one force-build condition, found {len(matches)}"
               )
 
-          path.write_text(content.replace(old, new, 1))
+          index = matches[0]
+          indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
 
-          print("Bootstrap architecture directory fix applied.")
+          # Avoid inserting the repair twice.
+          if any("Initialize architecture-specific built package directory" in x for x in lines):
+              raise SystemExit("Architecture directory repair already exists.")
+
+          repair = [
+              indent + "# Initialize architecture-specific built package directory.\n",
+              indent + 'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${TERMUX_ARCH}"\n',
+              indent + '\n',
+              indent + '# Validate paths before any cleanup.\n',
+              indent + '[[ "$TERMUX_BUILT_PACKAGES_DIRECTORY" == "/data/data/.built-packages" ]] || exit 1\n',
+              indent + '[[ "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" == "/data/data/.built-packages-${TERMUX_ARCH}" ]] || exit 1\n',
+              indent + '\n',
+              indent + 'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"\n',
+              indent + '\n',
+              indent + 'if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then\n',
+              indent + '    rm -rf -- "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n',
+              indent + 'fi\n',
+              indent + '\n',
+              indent + 'ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n',
+              indent + '\n',
+          ]
+
+          lines[index:index] = repair
+
+          # Fix the architecture argument passed to second-stage setup.
+          call = 'add_termux_bootstrap_second_stage_files "$package_arch"'
+          call_matches = [
+              i for i, line in enumerate(lines)
+              if line.strip() == call
+          ]
+
+          if len(call_matches) != 1:
+              raise SystemExit(
+                  f"Expected one second-stage architecture call, found {len(call_matches)}"
+              )
+
+          i = call_matches[0]
+          lines[i] = lines[i].replace(
+              '"$package_arch"',
+              '"$TERMUX_ARCH"'
+          )
+
+          path.write_text("".join(lines))
+
+          print("Both Bootstrap source fixes applied.")
           PY
 
-          grep -n -A18 -B2 \
+          bash -n scripts/build-bootstraps.sh
+
+          echo "=== VERIFIED PATCH ==="
+          grep -n -A17 -B2 \
             'Initialize architecture-specific built package directory' \
+            scripts/build-bootstraps.sh
+
+          grep -n 'add_termux_bootstrap_second_stage_files' \
             scripts/build-bootstraps.sh
 
       - name: Build ARM64 Bootstrap
@@ -102,10 +132,10 @@ jobs:
 
           test -s bootstrap-aarch64.zip
 
-          echo "MediaX ARM64 Bootstrap created successfully."
+          echo "Bootstrap successfully created."
           ls -lh bootstrap-aarch64.zip
 
-      - name: Upload MediaX Bootstrap
+      - name: Upload Bootstrap Artifact
         uses: actions/upload-artifact@v4
         with:
           name: MediaX-Bootstrap-aarch64
@@ -113,16 +143,3 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
-
-      - name: Build Summary
-        if: always()
-        shell: bash
-        run: |
-          echo "=================================="
-          echo "          MEDIAX BUILD"
-          echo "=================================="
-          echo "Architecture: aarch64"
-          echo "Package: com.mediax.app"
-          echo "Bootstrap: bootstrap-aarch64.zip"
-          echo "APK: NOT BUILT"
-          echo "=================================="
