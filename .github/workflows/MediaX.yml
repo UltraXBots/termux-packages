@@ -13,359 +13,172 @@ concurrency:
 
 jobs:
   build:
-    name: MediaX ARM64 Bootstrap
+    name: Build MediaX ARM64 Bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
 
-      # 1. Checkout
-      - name: Checkout MediaX Packages
+      # 1. Checkout official recommended Termux build source
+      - name: Checkout Official Termux Build Source
         uses: actions/checkout@v4
         with:
-          repository: UltraXBots/termux-packages
-          ref: master
+          repository: agnostic-apollo/termux-packages
+          ref: infra-improvs
           fetch-depth: 1
 
-      # 2. Install dependencies
-      - name: Install Dependencies
+      # 2. Display upstream source information
+      - name: Verify Upstream Source
         run: |
           set -euo pipefail
 
-          sudo apt-get update
+          echo "Upstream repository:"
+          git remote -v
 
-          sudo apt-get install -y \
-            git curl wget zip unzip rsync jq \
-            python3 apparmor apparmor-utils
+          echo "Upstream branch:"
+          git branch --show-current
 
-      # 3. Repair Bootstrap source
-      - name: Repair Bootstrap Source
+          echo "Upstream commit:"
+          git log -1 --format="%H %s"
+
+          test -f scripts/build-bootstraps.sh
+          test -f scripts/run-docker.sh
+          test -f scripts/properties.sh
+          test -f build-package.sh
+
+          echo "Official build source verified."
+
+      # 3. Apply MediaX identity
+      - name: Configure MediaX Package Identity
         run: |
           set -euo pipefail
 
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
-          path = Path("scripts/build-bootstraps.sh")
+          path = Path("scripts/properties.sh")
           source = path.read_text()
 
-          directory_code = (
-              'package_arch="$TERMUX_ARCH"\n'
-              'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"\n'
-              'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"\n'
-              'if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then\n'
-              '    rm -rf -- "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n'
-              'fi\n'
-              'ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"'
-          )
+          replacements = {
+              'TERMUX__NAME="Termux"':
+                  'TERMUX__NAME="MediaX"',
 
-          if 'package_arch="$TERMUX_ARCH"' not in source:
-              pattern = r'(?m)^([ \t]*)termux_step_handle_buildarch[ \t]*$'
+              'TERMUX_APP__PACKAGE_NAME="com.termux"':
+                  'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
+          }
 
-              def insert_directory(match):
-                  indent = match.group(1)
-                  return (
-                      match.group(0)
-                      + "\n"
-                      + "\n".join(
-                          indent + line
-                          for line in directory_code.splitlines()
-                      )
-                  )
-
-              source, count = re.subn(
-                  pattern,
-                  insert_directory,
-                  source,
-                  count=1
-              )
+          for old, new in replacements.items():
+              count = source.count(old)
 
               if count != 1:
                   raise SystemExit(
-                      "ERROR: Could not locate architecture handler."
+                      f"ERROR: Expected exactly one occurrence of: {old} "
+                      f"(found {count})"
                   )
 
-              print("Architecture directory initialization added.")
-          else:
-              print("Architecture directory initialization already exists.")
-
-          old_call = 'add_termux_bootstrap_second_stage_files "$package_arch"'
-          new_call = 'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"'
-
-          if old_call in source:
-              source = source.replace(old_call, new_call, 1)
-              print("Second-stage architecture variable fixed.")
-          elif new_call in source:
-              print("Second-stage architecture variable already fixed.")
-          else:
-              raise SystemExit(
-                  "ERROR: Second-stage function call not found."
-              )
+              source = source.replace(old, new, 1)
 
           path.write_text(source)
 
-          required = [
-              'package_arch="$TERMUX_ARCH"',
-              'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"',
-              'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"',
-              'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"',
-          ]
-
-          for item in required:
-              if item not in source:
-                  raise SystemExit("ERROR: Missing source fix: " + item)
-
-          print("Bootstrap source repair: PASSED")
+          print("MediaX identity configured.")
           PY
 
-          bash -n scripts/build-bootstraps.sh
+          # Verify resulting identity
+          grep -nE \
+            'TERMUX__NAME=|TERMUX_APP__PACKAGE_NAME=|TERMUX_APP_PACKAGE=|TERMUX_APP__DATA_DIR=' \
+            scripts/properties.sh
 
-          echo "Bootstrap syntax: PASSED"
+          grep -Fq 'TERMUX__NAME="MediaX"' scripts/properties.sh
+          grep -Fq 'TERMUX_APP__PACKAGE_NAME="com.mediax.app"' scripts/properties.sh
 
-      # 4. Repair Docker UID/GID mapping
-      - name: Repair Docker UID GID Mapping
+          echo "MediaX identity verification: PASSED"
+
+      # 4. Verify upstream scripts
+      - name: Validate Official Build Scripts
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          from pathlib import Path
-
-          path = Path("scripts/run-docker.sh")
-          source = path.read_text()
-
-          start_marker = "__change_builder_uid_gid() {"
-          end_marker = "__change_container_pid_max() {"
-
-          if source.count(start_marker) != 1:
-              raise SystemExit(
-                  "ERROR: Docker UID/GID function start is not unique."
-              )
-
-          if source.count(end_marker) != 1:
-              raise SystemExit(
-                  "ERROR: Docker PID function start is not unique."
-              )
-
-          start = source.find(start_marker)
-          end = source.find(
-              end_marker,
-              start + len(start_marker)
-          )
-
-          if start == -1 or end == -1 or end <= start:
-              raise SystemExit(
-                  "ERROR: Could not locate Docker function boundaries."
-              )
-
-          function = r'''__change_builder_uid_gid() {
-              if [ "$UNAME" != Darwin ]; then
-                  local HOST_UID HOST_GID BUILDER_UID BUILDER_GID
-
-                  HOST_UID="$(id -u)"
-                  HOST_GID="$(id -g)"
-
-                  if [ "$HOST_UID" -eq 0 ]; then
-                      return 0
-                  fi
-
-                  BUILDER_UID="$($SUDO docker exec "$CONTAINER_NAME" id -u builder)"
-                  BUILDER_GID="$($SUDO docker exec "$CONTAINER_NAME" id -g builder)"
-
-                  if [ "$HOST_UID" != "$BUILDER_UID" ] || [ "$HOST_GID" != "$BUILDER_GID" ]; then
-                      echo "Synchronizing Docker builder UID/GID..."
-
-                      $SUDO docker exec "$CONTAINER_NAME" sudo chown -R "$HOST_UID:$HOST_GID" "$CONTAINER_HOME_DIR" /data
-
-                      if [ "$BUILDER_UID" != "$HOST_UID" ]; then
-                          $SUDO docker exec "$CONTAINER_NAME" sudo usermod -o -u "$HOST_UID" builder
-                      fi
-
-                      if [ "$BUILDER_GID" != "$HOST_GID" ]; then
-                          $SUDO docker exec "$CONTAINER_NAME" sudo groupmod -o -g "$HOST_GID" builder
-                      fi
-
-                      $SUDO docker exec "$CONTAINER_NAME" sudo chown -R "$HOST_UID:$HOST_GID" "$CONTAINER_HOME_DIR" /data
-
-                      echo "Docker UID/GID synchronization completed."
-                  else
-                      echo "Docker UID/GID already matches host."
-                  fi
-              fi
-          }
-
-          '''
-
-          source = source[:start] + function + source[end:]
-
-          path.write_text(source)
-
-          print("Docker UID/GID mapping repaired.")
-          PY
-
-          bash -n scripts/run-docker.sh
-
-          echo "Docker script syntax: PASSED"
-
-      # 5. Verify source
-      - name: Verify All Source Fixes
-        run: |
-          set -euo pipefail
-
-          grep -Fq \
-            'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${package_arch}"' \
-            scripts/build-bootstraps.sh
-
-          grep -Fq \
-            'add_termux_bootstrap_second_stage_files "$TERMUX_ARCH"' \
-            scripts/build-bootstraps.sh
-
-          grep -Fq \
-            'groupmod -o -g "$HOST_GID" builder' \
-            scripts/run-docker.sh
-
           bash -n scripts/build-bootstraps.sh
-          bash -n scripts/run-docker.sh
+          bash -n build-package.sh
+          sh -n scripts/run-docker.sh
+
+          ./scripts/build-bootstraps.sh --help
 
           git diff --check
 
-          echo "All source fixes verified."
+          echo "Official build scripts validated."
 
-      # 6. Initialize Docker
-      - name: Initialize Docker Builder
-        run: |
-          set -euo pipefail
-
-          docker rm -f termux-package-builder 2>/dev/null || true
-
-          ./scripts/run-docker.sh true
-
-          echo "Docker builder initialized."
-
-      # 7. Verify full repository write access
-      - name: Test Full Repository Permissions
-        run: |
-          set -euo pipefail
-
-          ./scripts/run-docker.sh bash -lc '
-            set -euo pipefail
-
-            REPO="/home/builder/termux-packages"
-            TEST_FILE="$REPO/.mediax-permission-test"
-
-            echo "Builder identity:"
-            id
-
-            echo "Repository ownership:"
-            stat -c "%U:%G %a %n" "$REPO"
-
-            test -w "$REPO"
-
-            echo "MediaX permission test" > "$TEST_FILE"
-
-            test -s "$TEST_FILE"
-
-            rm -f "$TEST_FILE"
-
-            echo "Repository write permission: PASSED"
-          '
-
-      # 8. Verify Docker ZIP transfer
-      - name: Test Docker ZIP Transfer
-        run: |
-          set -euo pipefail
-
-          ./scripts/run-docker.sh bash -lc '
-            set -euo pipefail
-
-            python3 - <<'"'"'PY'"'"'
-          import zipfile
-
-          path = "/home/builder/termux-packages/.mediax-transfer-test.zip"
-
-          with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
-              z.writestr(
-                  "test.txt",
-                  "MediaX Docker transfer test"
-              )
-
-          print("Docker ZIP creation: PASSED")
-          PY
-          '
-
-          docker cp \
-            termux-package-builder:/home/builder/termux-packages/.mediax-transfer-test.zip \
-            "$GITHUB_WORKSPACE/.mediax-transfer-test.zip"
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import zipfile
-
-          path = Path(".mediax-transfer-test.zip")
-
-          if not zipfile.is_zipfile(path):
-              raise SystemExit("ERROR: Invalid transferred ZIP.")
-
-          with zipfile.ZipFile(path) as archive:
-              content = archive.read("test.txt").decode()
-
-          if content != "MediaX Docker transfer test":
-              raise SystemExit("ERROR: ZIP content mismatch.")
-
-          path.unlink()
-
-          print("Docker-to-host ZIP transfer: PASSED")
-          PY
-
-          docker exec termux-package-builder \
-            rm -f /home/builder/termux-packages/.mediax-transfer-test.zip
-
-      # 9. Build ARM64 Bootstrap
+      # 5. Build MediaX ARM64 Bootstrap
       - name: Build MediaX ARM64 Bootstrap
         run: |
           set -euo pipefail
 
-          echo "Starting ARM64 Bootstrap build..."
+          echo "========================================"
+          echo "        MEDIAX BOOTSTRAP BUILD"
+          echo "========================================"
+
+          echo "Architecture: aarch64"
+          echo "Application: MediaX"
+          echo "Package ID: com.mediax.app"
+
+          echo "Additional packages:"
+          echo "python-yt-dlp"
+          echo "ffmpeg"
+          echo "aria2"
+          echo "git"
+          echo "openssh"
+          echo "jq"
+          echo "nodejs"
+          echo "rsync"
+
+          echo "========================================"
 
           ./scripts/run-docker.sh \
             ./scripts/build-bootstraps.sh \
             --architectures aarch64 \
-            --add python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync \
-            -f
+            --packages-post-additional python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync
 
-          echo "ARM64 Bootstrap build completed."
+          echo "Bootstrap build command completed."
 
-      # 10. Verify Bootstrap
-      - name: Verify ARM64 Bootstrap
+      # 6. Verify generated Bootstrap
+      - name: Verify MediaX Bootstrap Archive
         run: |
           set -euo pipefail
 
           FILE="bootstrap-aarch64.zip"
 
+          echo "Checking output..."
+
           if [ ! -f "$FILE" ]; then
-              echo "ERROR: Bootstrap archive not found."
+            echo "ERROR: Bootstrap archive not found."
 
-              find . -maxdepth 3 \
-                -name '*aarch64*.zip' \
-                -print
+            find . -maxdepth 3 \
+              -name 'bootstrap-*.zip' \
+              -print
 
-              exit 1
+            exit 1
           fi
 
           if [ ! -s "$FILE" ]; then
-              echo "ERROR: Bootstrap archive is empty."
-              exit 1
+            echo "ERROR: Bootstrap archive is empty."
+            exit 1
           fi
+
+          echo "Checking ZIP integrity..."
 
           unzip -t "$FILE"
 
-          sha256sum "$FILE"
+          echo "Checking file size..."
 
           ls -lh "$FILE"
 
-          echo "Bootstrap integrity: PASSED"
+          echo "Generating SHA256..."
 
-      # 11. Upload artifact
+          sha256sum "$FILE"
+
+          echo "MediaX Bootstrap verification: PASSED"
+
+      # 7. Upload artifact
       - name: Upload MediaX ARM64 Bootstrap
         uses: actions/upload-artifact@v4
         with:
