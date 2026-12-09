@@ -1,0 +1,275 @@
+name: MediaX Bootstrap Build
+
+on:
+workflow_dispatch:
+
+permissions:
+contents: read
+
+concurrency:
+group: mediax-bootstrap
+cancel-in-progress: false
+
+jobs:
+build:
+name: Build MediaX ARM64 Bootstrap
+runs-on: ubuntu-24.04
+timeout-minutes: 360
+
+steps:
+  # --------------------------------------------------
+  # 1. CHECKOUT
+  # --------------------------------------------------
+  - name: Checkout Packages Repository
+    uses: actions/checkout@v4
+    with:
+      repository: UltraXBots/termux-packages
+      ref: master
+      fetch-depth: 1
+
+  # --------------------------------------------------
+  # 2. WORKSPACE PERMISSIONS
+  # --------------------------------------------------
+  - name: Grant Workspace Permissions
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      echo "=== Workspace before permission repair ==="
+      ls -ld "$GITHUB_WORKSPACE"
+
+      sudo chmod -R a+rwX "$GITHUB_WORKSPACE"
+      sudo chmod a+rwx "$GITHUB_WORKSPACE"
+
+      echo "=== Workspace after permission repair ==="
+      ls -ld "$GITHUB_WORKSPACE"
+
+      echo "Workspace permissions prepared."
+
+  # --------------------------------------------------
+  # 3. VERIFY MEDIAX CONFIGURATION
+  # --------------------------------------------------
+  - name: Verify MediaX Configuration
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      source scripts/properties.sh
+
+      test "$TERMUX__NAME" = "MediaX"
+      test "$TERMUX_APP_PACKAGE" = "com.mediax.app"
+      test "$TERMUX__ROOTFS" = "/data/data/com.mediax.app/files"
+      test "$TERMUX_PREFIX" = "/data/data/com.mediax.app/files/usr"
+
+      echo "MediaX configuration verified."
+
+  # --------------------------------------------------
+  # 4. REPAIR BOOTSTRAP SOURCE
+  # --------------------------------------------------
+  - name: Repair Bootstrap Script
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      python3 - <<'PY'
+      from pathlib import Path
+
+      path = Path("scripts/build-bootstraps.sh")
+      lines = path.read_text().splitlines(keepends=True)
+
+      matches = [
+          i for i, line in enumerate(lines)
+          if line.strip() == 'if [[ $FORCE_BUILD_PACKAGES == "1" ]]; then'
+      ]
+
+      if len(matches) != 1:
+          raise SystemExit(
+              f"Expected one force-build condition, found {len(matches)}"
+          )
+
+      index = matches[0]
+      indent = lines[index][:len(lines[index]) - len(lines[index].lstrip())]
+
+      if any(
+          "Initialize architecture-specific built package directory" in x
+          for x in lines
+      ):
+          raise SystemExit("Architecture directory repair already exists.")
+
+      repair = [
+          indent + "# Initialize architecture-specific built package directory.\n",
+          indent + 'TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH="${TERMUX_BUILT_PACKAGES_DIRECTORY}-${TERMUX_ARCH}"\n',
+          indent + '\n',
+          indent + '# Validate paths before any cleanup.\n',
+          indent + '[[ "$TERMUX_BUILT_PACKAGES_DIRECTORY" == "/data/data/.built-packages" ]] || exit 1\n',
+          indent + '[[ "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" == "/data/data/.built-packages-${TERMUX_ARCH}" ]] || exit 1\n',
+          indent + '\n',
+          indent + 'mkdir -p "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH"\n',
+          indent + '\n',
+          indent + 'if [[ -e "$TERMUX_BUILT_PACKAGES_DIRECTORY" || -L "$TERMUX_BUILT_PACKAGES_DIRECTORY" ]]; then\n',
+          indent + '    rm -rf -- "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n',
+          indent + 'fi\n',
+          indent + '\n',
+          indent + 'ln -sfn "$TERMUX_BUILT_PACKAGES_DIRECTORY_FOR_ARCH" "$TERMUX_BUILT_PACKAGES_DIRECTORY"\n',
+          indent + '\n',
+      ]
+
+      lines[index:index] = repair
+
+      call = 'add_termux_bootstrap_second_stage_files "$package_arch"'
+
+      call_matches = [
+          i for i, line in enumerate(lines)
+          if line.strip() == call
+      ]
+
+      if len(call_matches) != 1:
+          raise SystemExit(
+              f"Expected one second-stage architecture call, found {len(call_matches)}"
+          )
+
+      i = call_matches[0]
+
+      lines[i] = lines[i].replace(
+          '"$package_arch"',
+          '"$TERMUX_ARCH"'
+      )
+
+      path.write_text("".join(lines))
+
+      print("Both Bootstrap source fixes applied.")
+      PY
+
+      bash -n scripts/build-bootstraps.sh
+
+      echo "Bootstrap source syntax verified."
+
+  # --------------------------------------------------
+  # 5. REAL DOCKER ZIP PERMISSION TEST
+  # --------------------------------------------------
+  - name: Test Docker ZIP Write and Host Read
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      TEST_NAME=".mediax-permission-test.zip"
+      TEST_PATH="$GITHUB_WORKSPACE/$TEST_NAME"
+
+      rm -f "$TEST_PATH"
+
+      echo "=== STEP 1: Create ZIP inside Docker ==="
+
+      ./scripts/run-docker.sh bash -lc '
+        set -euo pipefail
+
+        cd /home/builder/termux-packages
+
+        echo "Docker builder identity:"
+        id
+
+        python3 -c "
+      import zipfile
+      with zipfile.ZipFile(\"/tmp/mediax-permission-test.zip\", \"w\", zipfile.ZIP_DEFLATED) as z:
+          z.writestr(\"proof.txt\", \"MediaX Docker write test\")
+      "
+
+        test -s /tmp/mediax-permission-test.zip
+
+        echo "=== STEP 2: Move ZIP into repository ==="
+
+        mv /tmp/mediax-permission-test.zip \
+          /home/builder/termux-packages/.mediax-permission-test.zip
+
+        test -s /home/builder/termux-packages/.mediax-permission-test.zip
+
+        echo "Docker ZIP creation and move successful."
+      '
+
+      echo "=== STEP 3: Verify ZIP from GitHub Runner ==="
+
+      test -s "$TEST_PATH"
+
+      python3 - "$TEST_PATH" <<'PY'
+      import sys
+      import zipfile
+
+      path = sys.argv[1]
+
+      with zipfile.ZipFile(path, "r") as archive:
+          bad_file = archive.testzip()
+
+          if bad_file:
+              raise SystemExit(f"ZIP integrity failed: {bad_file}")
+
+          content = archive.read("proof.txt")
+
+          if content != b"MediaX Docker write test":
+              raise SystemExit("ZIP content verification failed.")
+
+      print("ZIP integrity: PASSED")
+      print("ZIP content: PASSED")
+      print("GitHub Runner can read Docker-created ZIP: PASSED")
+      PY
+
+      echo "=== STEP 4: SHA256 ==="
+      sha256sum "$TEST_PATH"
+
+      echo "=== STEP 5: Delete test ZIP ==="
+
+      rm -f "$TEST_PATH"
+
+      test ! -e "$TEST_PATH"
+
+      echo "Test ZIP deleted successfully."
+      echo "ALL PERMISSION TESTS PASSED."
+
+  # --------------------------------------------------
+  # 6. BUILD ARM64 BOOTSTRAP
+  # --------------------------------------------------
+  - name: Build ARM64 Bootstrap
+    shell: bash
+    run: |
+      set -euo pipefail
+
+      echo "Starting MediaX ARM64 Bootstrap build..."
+
+      ./scripts/run-docker.sh \
+        ./scripts/build-bootstraps.sh \
+        --architectures aarch64 \
+        -f
+
+      echo "Checking final Bootstrap ZIP..."
+
+      test -s bootstrap-aarch64.zip
+
+      python3 - <<'PY'
+      import zipfile
+
+      path = "bootstrap-aarch64.zip"
+
+      with zipfile.ZipFile(path, "r") as archive:
+          bad_file = archive.testzip()
+
+          if bad_file:
+              raise SystemExit(f"Bootstrap ZIP corrupted: {bad_file}")
+
+      print("Bootstrap ZIP integrity verified.")
+      PY
+
+      echo "Bootstrap successfully created."
+      ls -lh bootstrap-aarch64.zip
+
+      echo "SHA256:"
+      sha256sum bootstrap-aarch64.zip
+
+  # --------------------------------------------------
+  # 7. UPLOAD FINAL BOOTSTRAP
+  # --------------------------------------------------
+  - name: Upload Bootstrap Artifact
+    uses: actions/upload-artifact@v4
+    with:
+      name: MediaX-Bootstrap-aarch64
+      path: bootstrap-aarch64.zip
+      if-no-files-found: error
+      compression-level: 0
+      retention-days: 30
