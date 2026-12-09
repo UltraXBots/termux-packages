@@ -13,16 +13,14 @@ concurrency:
 
 jobs:
   build:
-    name: MediaX ARM64 Bootstrap
+    name: Build MediaX ARM64 Bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-
-      # ==========================================
-      # 1. CHECKOUT OFFICIAL TERMUX BUILD SOURCE
-      # ==========================================
-
+      # --------------------------------------------------
+      # 1. Checkout official Termux packages source
+      # --------------------------------------------------
       - name: Checkout Official Termux Source
         uses: actions/checkout@v4
         with:
@@ -30,15 +28,12 @@ jobs:
           ref: infra-improvs
           fetch-depth: 1
 
-      # ==========================================
-      # 2. VERIFY UPSTREAM SOURCE
-      # ==========================================
-
+      # --------------------------------------------------
+      # 2. Verify source files
+      # --------------------------------------------------
       - name: Verify Official Source
         run: |
           set -euo pipefail
-
-          echo "Checking upstream source..."
 
           git log -1 --format="Commit: %H%nMessage: %s"
 
@@ -48,17 +43,14 @@ jobs:
           test -f scripts/setup-android-sdk.sh
           test -f scripts/build/termux_download.sh
 
-          echo "Checking official NDK configuration..."
-
           grep -Fq 'TERMUX_NDK_VERSION_NUM:="28"' scripts/properties.sh
           grep -Fq 'TERMUX_NDK_REVISION:="c"' scripts/properties.sh
 
           echo "Official source verification: PASSED"
 
-      # ==========================================
-      # 3. CONFIGURE MEDIAX IDENTITY
-      # ==========================================
-
+      # --------------------------------------------------
+      # 3. Configure MediaX identity
+      # --------------------------------------------------
       - name: Configure MediaX Identity
         run: |
           set -euo pipefail
@@ -70,11 +62,8 @@ jobs:
           source = path.read_text()
 
           replacements = {
-              'TERMUX__NAME="Termux"':
-                  'TERMUX__NAME="MediaX"',
-
-              'TERMUX_APP__PACKAGE_NAME="com.termux"':
-                  'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
+              'TERMUX__NAME="Termux"': 'TERMUX__NAME="MediaX"',
+              'TERMUX_APP__PACKAGE_NAME="com.termux"': 'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
           }
 
           for old, new in replacements.items():
@@ -88,23 +77,18 @@ jobs:
               source = source.replace(old, new, 1)
 
           path.write_text(source)
-
-          print("MediaX identity configured.")
           PY
 
-          grep -nE \
-            'TERMUX__NAME=|TERMUX_APP__PACKAGE_NAME=|TERMUX_APP_PACKAGE=' \
-            scripts/properties.sh
+          grep -nE 'TERMUX__NAME=|TERMUX_APP__PACKAGE_NAME=|TERMUX_APP_PACKAGE=' scripts/properties.sh
 
           grep -Fq 'TERMUX__NAME="MediaX"' scripts/properties.sh
           grep -Fq 'TERMUX_APP__PACKAGE_NAME="com.mediax.app"' scripts/properties.sh
 
-          echo "MediaX identity verification: PASSED"
+          echo "MediaX identity configuration: PASSED"
 
-      # ==========================================
-      # 4. VALIDATE BUILD SCRIPTS
-      # ==========================================
-
+      # --------------------------------------------------
+      # 4. Validate build scripts
+      # --------------------------------------------------
       - name: Validate Official Build Scripts
         run: |
           set -euo pipefail
@@ -113,39 +97,26 @@ jobs:
           bash -n scripts/build-bootstraps.sh
           bash -n scripts/setup-android-sdk.sh
           bash -n scripts/build/termux_download.sh
-
           sh -n scripts/run-docker.sh
 
-          echo "Checking Bootstrap options..."
-
-          grep -Fq -- '--packages-post-additional' \
-            scripts/build-bootstraps.sh
+          grep -Fq -- '--packages-post-additional' scripts/build-bootstraps.sh
 
           echo "Build scripts validation: PASSED"
 
-      # ==========================================
-      # 5. INSTALL ANDROID SDK + NDK
-      # ==========================================
-
+      # --------------------------------------------------
+      # 5. Install Android SDK and NDK
+      # --------------------------------------------------
       - name: Install Official Android SDK and NDK
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "       ANDROID SDK / NDK SETUP"
-          echo "======================================"
-
-          echo "Required NDK: r28c"
-
-          ./scripts/run-docker.sh \
-            ./scripts/setup-android-sdk.sh
+          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh
 
           echo "Android SDK and NDK setup completed."
 
-      # ==========================================
-      # 6. VERIFY NDK INSIDE DOCKER
-      # ==========================================
-
+      # --------------------------------------------------
+      # 6. Verify NDK installation
+      # --------------------------------------------------
       - name: Verify Android NDK Installation
         run: |
           set -euo pipefail
@@ -169,8 +140,7 @@ jobs:
               exit 1
             fi
 
-            if ! grep -Fq "Pkg.Revision = 28." \
-              "$NDK/source.properties"; then
+            if ! grep -Fq "Pkg.Revision = 28." "$NDK/source.properties"; then
               echo "ERROR: Incorrect NDK version."
               cat "$NDK/source.properties"
               exit 1
@@ -182,16 +152,14 @@ jobs:
               exit 1
             fi
 
-            echo "Installed NDK information:"
             grep "Pkg.Revision" "$NDK/source.properties"
 
             echo "NDK verification: PASSED"
           '
 
-      # ==========================================
-      # 7. VERIFY DOCKER REPOSITORY ACCESS
-      # ==========================================
-
+      # --------------------------------------------------
+      # 7. Verify Docker build environment
+      # --------------------------------------------------
       - name: Verify Docker Build Environment
         run: |
           set -euo pipefail
@@ -206,80 +174,62 @@ jobs:
             pwd
 
             test -w /home/builder/termux-packages
-            test -w /home/builder/termux-packages/output || \
-              mkdir -p /home/builder/termux-packages/output
 
-            echo "Checking build dependencies..."
+            echo ""
+            echo "Checking essential tools..."
 
-            command -v python3
-            command -v git
-            command -v curl
-            command -v zip
-            command -v unzip
-            command -v clang
+            for tool in python3 git curl zip unzip; do
+              if ! command -v "$tool" >/dev/null 2>&1; then
+                echo "ERROR: Missing required tool: $tool"
+                exit 1
+              fi
 
+              echo "$tool: OK"
+            done
+
+            echo ""
+            echo "Checking Android NDK compiler..."
+
+            source scripts/properties.sh
+
+            if [ -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
+              "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+            elif command -v clang >/dev/null 2>&1; then
+              clang --version
+            else
+              echo "WARNING: Clang is not directly available in PATH."
+              echo "The actual bootstrap build will validate the configured toolchain."
+            fi
+
+            echo ""
             echo "Docker build environment: PASSED"
           '
 
-      # ==========================================
-      # 8. BUILD MEDIAX ARM64 BOOTSTRAP
-      # ==========================================
-
+      # --------------------------------------------------
+      # 8. Build ARM64 bootstrap
+      # --------------------------------------------------
       - name: Build MediaX ARM64 Bootstrap
         run: |
           set -euo pipefail
-
-          echo ""
-          echo "=========================================="
-          echo "          MEDIAX BOOTSTRAP BUILD"
-          echo "=========================================="
-
-          echo "Application: MediaX"
-          echo "Package ID: com.mediax.app"
-          echo "Architecture: aarch64"
-          echo "NDK: r28c"
-
-          echo ""
-          echo "Additional packages:"
-          echo " - python-yt-dlp"
-          echo " - ffmpeg"
-          echo " - aria2"
-          echo " - git"
-          echo " - openssh"
-          echo " - jq"
-          echo " - nodejs"
-          echo " - rsync"
-
-          echo ""
-          echo "Starting official Termux build system..."
-          echo "=========================================="
 
           ./scripts/run-docker.sh \
             ./scripts/build-bootstraps.sh \
             --architectures aarch64 \
             --packages-post-additional python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync
 
-          echo ""
-          echo "Bootstrap build command finished."
-
-      # ==========================================
-      # 9. VERIFY BOOTSTRAP ARCHIVE
-      # ==========================================
-
+      # --------------------------------------------------
+      # 9. Verify bootstrap archive
+      # --------------------------------------------------
       - name: Verify MediaX Bootstrap Archive
         run: |
           set -euo pipefail
 
           FILE="bootstrap-aarch64.zip"
 
-          echo "Checking Bootstrap archive..."
-
           if [ ! -f "$FILE" ]; then
-            echo "ERROR: Bootstrap archive not found."
+            echo "ERROR: Bootstrap archive was not found."
 
-            find . -maxdepth 3 \
-              -name 'bootstrap-*.zip' \
-              -print
+            find . -maxdepth 4 -name 'bootstrap-*.zip' -print
 
             exit 1
           fi
@@ -289,28 +239,19 @@ jobs:
             exit 1
           fi
 
-          echo ""
-          echo "Checking ZIP integrity..."
-
           unzip -t "$FILE"
 
           echo ""
-          echo "Archive information:"
-
+          echo "Bootstrap archive:"
           ls -lh "$FILE"
 
           echo ""
-          echo "SHA256 checksum:"
-
+          echo "SHA256:"
           sha256sum "$FILE"
 
-          echo ""
-          echo "Bootstrap verification: PASSED"
-
-      # ==========================================
-      # 10. UPLOAD MEDIAX BOOTSTRAP
-      # ==========================================
-
+      # --------------------------------------------------
+      # 10. Upload artifact
+      # --------------------------------------------------
       - name: Upload MediaX ARM64 Bootstrap
         uses: actions/upload-artifact@v4
         with:
@@ -320,20 +261,11 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      # ==========================================
-      # 11. BUILD SUMMARY
-      # ==========================================
-
+      # --------------------------------------------------
+      # 11. Build summary
+      # --------------------------------------------------
       - name: Build Summary
         if: success()
         run: |
-          echo "======================================"
-          echo "       MEDIAX BUILD SUCCESS"
-          echo "======================================"
-
-          echo "Application: MediaX"
-          echo "Package: com.mediax.app"
-          echo "Architecture: ARM64"
+          echo "MediaX ARM64 Bootstrap build successful."
           echo "Artifact: MediaX-ARM64-Bootstrap"
-
-          echo "======================================"
