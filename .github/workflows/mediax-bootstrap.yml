@@ -1,5 +1,5 @@
 
-name: MediaX Bootstrap Diagnostics
+name: MediaX Bootstrap Preflight
 
 on:
   workflow_dispatch:
@@ -8,117 +8,78 @@ permissions:
   contents: read
 
 concurrency:
-  group: mediax-bootstrap-diagnostics
+  group: mediax-bootstrap-preflight
   cancel-in-progress: false
 
 jobs:
-  diagnose:
-    name: Check MediaX Build Environment
+  preflight:
+    name: Check Docker Bootstrap Runner
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
 
     steps:
-      - name: Checkout Repository
+      - name: Checkout MediaX Packages
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
+
+      - name: Inspect Build Scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "===== run-docker.sh ====="
+          sed -n '1,240p' scripts/run-docker.sh
+
+          echo "===== build-bootstraps.sh options ====="
+          grep -nE 'show_usage|--architectures|--add|--android10|main "\$@"' \
+            scripts/build-bootstraps.sh
+
+          echo "===== Docker profile ====="
+          if [ -f scripts/profile.json ]; then
+            python3 -m json.tool scripts/profile.json >/dev/null
+            echo "Docker profile JSON is valid."
+          else
+            echo "No scripts/profile.json found."
+          fi
 
       - name: Verify MediaX Configuration
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "Checking MediaX properties..."
-
-          test -f scripts/properties.sh
-
-          bash -n scripts/properties.sh
-
           source scripts/properties.sh
 
-          echo "App Name: $TERMUX__NAME"
-          echo "Package Name: $TERMUX_APP__PACKAGE_NAME"
-          echo "RootFS: $TERMUX__ROOTFS"
+          echo "App: $TERMUX__NAME"
+          echo "Package: $TERMUX_APP__PACKAGE_NAME"
           echo "Prefix: $TERMUX__PREFIX"
-          echo "Home: $TERMUX__HOME"
 
-          [[ "$TERMUX__NAME" == "MediaX" ]]
-          [[ "$TERMUX_APP__PACKAGE_NAME" == "com.mediax.app" ]]
+          test "$TERMUX__NAME" = "MediaX"
+          test "$TERMUX_APP__PACKAGE_NAME" = "com.mediax.app"
 
-          [[ "$TERMUX__PREFIX" == "$TERMUX__ROOTFS/usr" ]]
-          [[ "$TERMUX__PREFIX" != "/" ]]
-
-          echo "MediaX configuration passed."
-
-      - name: Verify Build Scripts
+      - name: Check Docker
         shell: bash
         run: |
           set -euo pipefail
-
-          test -f scripts/run-docker.sh
-          test -f scripts/build-bootstraps.sh
-
-          bash -n scripts/run-docker.sh
-          bash -n scripts/build-bootstraps.sh
-
-          echo "Build scripts verified."
-
-      - name: Verify Package Sources
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          packages=(
-            python-yt-dlp
-            ffmpeg
-            aria2
-            git
-            openssh
-            jq
-            nodejs
-            rsync
-          )
-
-          for package in "${packages[@]}"; do
-            if [ -f "packages/$package/build.sh" ]; then
-              echo "FOUND: $package"
-            else
-              echo "NOT FOUND: $package"
-            fi
-          done
-
-      - name: Verify Docker Environment
-        shell: bash
-        run: |
-          set -euo pipefail
-
           docker --version
-          docker info
+          docker info >/dev/null
+          echo "Docker is ready."
 
-          echo "Docker environment verified."
-
-      - name: Verify Architecture
+      - name: Test Bootstrap Help Inside Docker
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Runner architecture:"
-          uname -m
+          ./scripts/run-docker.sh \
+            ./scripts/build-bootstraps.sh \
+            --help
 
-          echo "Supported build architectures:"
-          grep -n "aarch64" scripts/properties.sh || true
-
-          echo "Architecture check completed."
-
-      - name: Final Diagnostic Summary
+      - name: Preflight Summary
         if: always()
         run: |
-          echo "================================"
-          echo "       MEDIAX DIAGNOSTICS"
-          echo "================================"
-          echo "Repository: MediaX Packages"
-          echo "Target: Android ARM64"
-          echo "Application ID: com.mediax.app"
-          echo "Bootstrap: Not built"
-          echo "APK: Not built"
-          echo "================================"
+          echo "=================================="
+          echo "       MEDIAX PREFLIGHT"
+          echo "=================================="
+          echo "Bootstrap build: NOT RUN"
+          echo "APK build: NOT RUN"
+          echo "Purpose: Docker command validation"
+          echo "=================================="
