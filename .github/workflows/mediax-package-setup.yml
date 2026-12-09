@@ -1,0 +1,118 @@
+
+name: MediaX Package Configuration
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mediax-package-configuration
+  cancel-in-progress: false
+
+jobs:
+  configure:
+    name: Configure MediaX Package Environment
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure MediaX Properties
+        shell: bash
+        run: |
+          python3 <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("scripts/properties.sh")
+
+          if not path.exists():
+              raise SystemExit("ERROR: scripts/properties.sh not found")
+
+          text = path.read_text(encoding="utf-8")
+          original = text
+
+          def set_assignment(name, value, required=True):
+              global text
+
+              pattern = (
+                  r'(?m)^' + re.escape(name) +
+                  r'=(?:"[^"]*"|\'[^\']*\'|[^#\n]*)'
+              )
+
+              replacement = f'{name}="{value}"'
+              text, count = re.subn(
+                  pattern,
+                  lambda _: replacement,
+                  text
+              )
+
+              if count == 0 and required:
+                  raise SystemExit(
+                      f"ERROR: Required setting not found: {name}"
+                  )
+
+              if count > 1:
+                  raise SystemExit(
+                      f"ERROR: Duplicate setting found: {name}"
+                  )
+
+              print(
+                  f"{name}: {'UPDATED' if count else 'NOT PRESENT'}"
+              )
+
+          # Required MediaX identity
+          set_assignment("TERMUX__NAME", "MediaX")
+          set_assignment("TERMUX_APP__PACKAGE_NAME", "com.mediax.app")
+
+          # Optional app identity settings, if supported by this version
+          set_assignment("TERMUX_APP__NAME", "MediaX", required=False)
+          set_assignment("TERMUX_APP__APP_IDENTIFIER", "mediax",
+                         required=False)
+
+          if text == original:
+              print("No changes required.")
+          else:
+              path.write_text(text, encoding="utf-8")
+              print("MediaX properties saved.")
+
+          # Confirm essential values
+          checks = {
+              "TERMUX__NAME": 'TERMUX__NAME="MediaX"',
+              "TERMUX_APP__PACKAGE_NAME":
+                  'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
+          }
+
+          for name, expected in checks.items():
+              if expected not in text:
+                  raise SystemExit(f"ERROR: Validation failed: {name}")
+
+          print("\nMediaX configuration validation passed.")
+          PY
+
+      - name: Validate Properties Syntax
+        run: |
+          bash -n scripts/properties.sh
+          git diff --check
+
+      - name: Show Configuration Changes
+        run: |
+          git diff -- scripts/properties.sh
+
+      - name: Commit Changes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add scripts/properties.sh
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "Configure MediaX package identity"
+            git push
+          fi
