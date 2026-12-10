@@ -13,14 +13,16 @@ concurrency:
 
 jobs:
   build:
-    name: Build MediaX ARM64 Bootstrap
+    name: MediaX ARM64 Bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 360
 
     steps:
-      # --------------------------------------------------
-      # 1. Checkout build source
-      # --------------------------------------------------
+
+      # ================================================
+      # 1. CHECKOUT
+      # ================================================
+
       - name: Checkout Official Termux Source
         uses: actions/checkout@v4
         with:
@@ -28,68 +30,43 @@ jobs:
           ref: infra-improvs
           fetch-depth: 1
 
-      # --------------------------------------------------
-      # 2. Restrict repositories to Termux main packages
-      # --------------------------------------------------
-      - name: Configure MediaX Build Repositories
+      # ================================================
+      # 2. INITIALIZE LOGS
+      # ================================================
+
+      - name: Initialize MediaX Logs
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
-          import json
-          from pathlib import Path
+          mkdir -p mediax-logs
 
-          path = Path("repo.json")
-          data = json.loads(path.read_text())
+          echo ""
+          echo "======================================"
+          echo "       MEDIAX BUILD SYSTEM"
+          echo "======================================"
+          echo ""
+          echo "Architecture : ARM64"
+          echo "Application  : MediaX"
+          echo "Package      : com.mediax.app"
+          echo "Logs         : Enabled"
+          echo ""
 
-          if "packages" not in data:
-              raise SystemExit("ERROR: Main packages repository is missing.")
+      # ================================================
+      # 3. VERIFY SOURCE
+      # ================================================
 
-          removed = []
-
-          for name in ("root-packages", "x11-packages"):
-              if name in data:
-                  del data[name]
-                  removed.append(name)
-
-          path.write_text(json.dumps(data, indent=2) + "\n")
-
-          print("Enabled repositories:")
-          for name in data:
-              if name != "pkg_format":
-                  print(f"- {name}")
-
-          print("Disabled repositories:")
-          for name in removed:
-              print(f"- {name}")
-
-          if set(data.keys()) - {"pkg_format", "packages"}:
-              raise SystemExit("ERROR: Unexpected repository remains.")
-          PY
-
-          python3 - <<'PY'
-          import json
-          data = json.load(open("repo.json"))
-          assert "packages" in data
-          assert "x11-packages" not in data
-          assert "root-packages" not in data
-          print("Repository configuration: PASSED")
-          PY
-
-      # --------------------------------------------------
-      # 3. Verify source
-      # --------------------------------------------------
       - name: Verify Official Source
         run: |
           set -euo pipefail
 
-          git log -1 --format="Commit: %H%nMessage: %s"
+          git log -1 --format="Source commit: %H"
 
           test -f scripts/properties.sh
           test -f scripts/run-docker.sh
           test -f scripts/build-bootstraps.sh
           test -f scripts/setup-android-sdk.sh
           test -f scripts/build/termux_download.sh
+          test -f x11-packages/foot/build.sh
 
           grep -Fq 'TERMUX_NDK_VERSION_NUM:="28"' scripts/properties.sh
           grep -Fq 'TERMUX_NDK_REVISION:="c"' scripts/properties.sh
@@ -97,11 +74,101 @@ jobs:
           grep -Fq -- '--packages-post-additional' scripts/build-bootstraps.sh
           grep -Fq -- '--no-build-unneeded-subpackages' scripts/build-bootstraps.sh
 
-          echo "Official source verification: PASSED"
+          echo "Source verification: PASSED"
 
-      # --------------------------------------------------
-      # 4. Configure MediaX identity
-      # --------------------------------------------------
+      # ================================================
+      # 4. FIX FOOT SOURCE
+      # ================================================
+
+      - name: Configure Foot Git Source
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          path = Path("x11-packages/foot/build.sh")
+          source = path.read_text()
+
+          if not re.search(
+              r'^TERMUX_PKG_VERSION="?1\.23\.1"?$',
+              source,
+              re.MULTILINE
+          ):
+              raise SystemExit(
+                  "ERROR: Unexpected foot version. Patch cancelled."
+              )
+
+          if not re.search(
+              r'^TERMUX_PKG_SRCURL=.*codeberg\.org/dnkl/foot/archive/',
+              source,
+              re.MULTILINE
+          ):
+              raise SystemExit(
+                  "ERROR: Expected Codeberg archive URL not found."
+              )
+
+          source, count = re.subn(
+              r'^TERMUX_PKG_SRCURL=.*$',
+              'TERMUX_PKG_SRCURL="git+https://codeberg.org/dnkl/foot.git"',
+              source,
+              count=1,
+              flags=re.MULTILINE
+          )
+
+          if count != 1:
+              raise SystemExit("ERROR: Could not update foot source URL.")
+
+          branch_line = 'TERMUX_PKG_GIT_BRANCH="1.23.1"'
+
+          if re.search(r'^TERMUX_PKG_GIT_BRANCH=', source, re.MULTILINE):
+              source = re.sub(
+                  r'^TERMUX_PKG_GIT_BRANCH=.*$',
+                  branch_line,
+                  source,
+                  count=1,
+                  flags=re.MULTILINE
+              )
+          else:
+              source = source.replace(
+                  'TERMUX_PKG_SRCURL="git+https://codeberg.org/dnkl/foot.git"',
+                  'TERMUX_PKG_SRCURL="git+https://codeberg.org/dnkl/foot.git"\n'
+                  + branch_line,
+                  1
+              )
+
+          source, removed = re.subn(
+              r'^TERMUX_PKG_SHA256=.*\n?',
+              '',
+              source,
+              flags=re.MULTILINE
+          )
+
+          path.write_text(source)
+
+          print("Foot source configured.")
+          print("Source: Git repository")
+          print("Version: 1.23.1")
+          print(f"Old archive checksum assignment removed: {removed}")
+          PY
+
+          grep -Fq 'TERMUX_PKG_SRCURL="git+https://codeberg.org/dnkl/foot.git"' x11-packages/foot/build.sh
+          grep -Fq 'TERMUX_PKG_GIT_BRANCH="1.23.1"' x11-packages/foot/build.sh
+
+          if grep -q '^TERMUX_PKG_SHA256=' x11-packages/foot/build.sh; then
+            echo "ERROR: Old archive checksum assignment remains."
+            exit 1
+          fi
+
+          bash -n x11-packages/foot/build.sh
+
+          echo "Foot source patch: PASSED"
+
+      # ================================================
+      # 5. CONFIGURE MEDIAX
+      # ================================================
+
       - name: Configure MediaX Identity
         run: |
           set -euo pipefail
@@ -113,8 +180,11 @@ jobs:
           source = path.read_text()
 
           replacements = {
-              'TERMUX__NAME="Termux"': 'TERMUX__NAME="MediaX"',
-              'TERMUX_APP__PACKAGE_NAME="com.termux"': 'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
+              'TERMUX__NAME="Termux"':
+                  'TERMUX__NAME="MediaX"',
+
+              'TERMUX_APP__PACKAGE_NAME="com.termux"':
+                  'TERMUX_APP__PACKAGE_NAME="com.mediax.app"',
           }
 
           for old, new in replacements.items():
@@ -122,7 +192,7 @@ jobs:
 
               if count != 1:
                   raise SystemExit(
-                      f"ERROR: Expected exactly one occurrence of {old}; found {count}"
+                      f"ERROR: Expected one occurrence of {old}; found {count}"
                   )
 
               source = source.replace(old, new, 1)
@@ -130,16 +200,15 @@ jobs:
           path.write_text(source)
           PY
 
-          grep -nE 'TERMUX__NAME=|TERMUX_APP__PACKAGE_NAME=|TERMUX_APP_PACKAGE=' scripts/properties.sh
-
           grep -Fq 'TERMUX__NAME="MediaX"' scripts/properties.sh
           grep -Fq 'TERMUX_APP__PACKAGE_NAME="com.mediax.app"' scripts/properties.sh
 
-          echo "MediaX identity configuration: PASSED"
+          echo "MediaX identity: PASSED"
 
-      # --------------------------------------------------
-      # 5. Validate scripts
-      # --------------------------------------------------
+      # ================================================
+      # 6. VALIDATE SCRIPTS
+      # ================================================
+
       - name: Validate Build Scripts
         run: |
           set -euo pipefail
@@ -148,25 +217,55 @@ jobs:
           bash -n scripts/build-bootstraps.sh
           bash -n scripts/setup-android-sdk.sh
           bash -n scripts/build/termux_download.sh
+          bash -n x11-packages/foot/build.sh
           sh -n scripts/run-docker.sh
 
-          echo "Build scripts validation: PASSED"
+          echo "Script validation: PASSED"
 
-      # --------------------------------------------------
-      # 6. Install Android SDK and NDK
-      # --------------------------------------------------
-      - name: Install Official Android SDK and NDK
+      # ================================================
+      # 7. INSTALL SDK AND NDK
+      # ================================================
+
+      - name: Install Android SDK and NDK
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
-          ./scripts/run-docker.sh ./scripts/setup-android-sdk.sh
+          LOG="mediax-logs/ndk-setup.log"
 
-          echo "Android SDK and NDK setup completed."
+          echo ""
+          echo "[1/3] Installing Android SDK and NDK..."
 
-      # --------------------------------------------------
-      # 7. Verify NDK
-      # --------------------------------------------------
-      - name: Verify Android NDK Installation
+          if ./scripts/run-docker.sh \
+            ./scripts/setup-android-sdk.sh \
+            > "$LOG" 2>&1; then
+
+            echo "Android SDK and NDK: INSTALLED"
+
+          else
+            STATUS=$?
+
+            echo ""
+            echo "ERROR: Android SDK / NDK setup failed."
+            echo "Exit code: $STATUS"
+
+            echo ""
+            echo "Relevant errors:"
+            grep -niE \
+              'error|failed|fatal|permission denied|not found' \
+              "$LOG" | tail -n 100 || true
+
+            echo ""
+            echo "Last 150 log lines:"
+            tail -n 150 "$LOG"
+
+            exit "$STATUS"
+          fi
+
+      # ================================================
+      # 8. VERIFY NDK
+      # ================================================
+
+      - name: Verify Android NDK
         run: |
           set -euo pipefail
 
@@ -175,124 +274,129 @@ jobs:
 
             source scripts/properties.sh
 
-            echo "NDK version: $TERMUX_NDK_VERSION"
-            echo "NDK directory: $NDK"
-            echo "Android SDK: $ANDROID_HOME"
+            test -d "$NDK"
+            test -f "$NDK/source.properties"
 
-            if [ ! -d "$NDK" ]; then
-              echo "ERROR: NDK directory does not exist."
-              exit 1
-            fi
-
-            if [ ! -f "$NDK/source.properties" ]; then
-              echo "ERROR: NDK source.properties is missing."
-              exit 1
-            fi
-
-            if ! grep -Fq "Pkg.Revision = 28." "$NDK/source.properties"; then
-              echo "ERROR: Incorrect NDK version."
-              cat "$NDK/source.properties"
-              exit 1
-            fi
+            grep -Fq "Pkg.Revision = 28." "$NDK/source.properties"
 
             if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] \
               && [ ! -x "$ANDROID_HOME/cmdline-tools/bin/sdkmanager" ]; then
-              echo "ERROR: Android SDK manager is missing."
+              echo "ERROR: SDK manager is missing."
               exit 1
             fi
 
+            echo "NDK: VERIFIED"
             grep "Pkg.Revision" "$NDK/source.properties"
-
-            echo "NDK verification: PASSED"
           '
 
-      # --------------------------------------------------
-      # 8. Verify Docker environment
-      # --------------------------------------------------
-      - name: Verify Docker Build Environment
+      # ================================================
+      # 9. VERIFY DOCKER
+      # ================================================
+
+      - name: Verify Docker Environment
         run: |
           set -euo pipefail
 
           ./scripts/run-docker.sh bash -lc '
             set -euo pipefail
 
-            echo "Builder identity:"
+            echo "Builder:"
             id
-
-            echo "Repository:"
-            pwd
 
             test -w /home/builder/termux-packages
 
-            echo ""
-            echo "Checking essential tools..."
-
             for tool in python3 git curl zip unzip; do
-              if ! command -v "$tool" >/dev/null 2>&1; then
-                echo "ERROR: Missing required tool: $tool"
+              command -v "$tool" >/dev/null 2>&1 || {
+                echo "ERROR: Missing tool: $tool"
                 exit 1
-              fi
-
-              echo "$tool: OK"
+              }
             done
-
-            echo ""
-            echo "Checking enabled repositories..."
 
             source scripts/properties.sh
 
-            printf "%s\n" "${TERMUX_PACKAGES_DIRECTORIES[@]}"
-
-            if [[ " ${TERMUX_PACKAGES_DIRECTORIES[*]} " == *" x11-packages "* ]]; then
-              echo "ERROR: X11 repository is still enabled."
-              exit 1
+            if [ ! -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ] \
+              && ! command -v clang >/dev/null 2>&1; then
+              echo "WARNING: Clang not directly available."
             fi
 
-            if [[ " ${TERMUX_PACKAGES_DIRECTORIES[*]} " == *" root-packages "* ]]; then
-              echo "ERROR: Root repository is still enabled."
-              exit 1
-            fi
-
-            echo ""
-            echo "Checking NDK compiler..."
-
-            if [ -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
-              "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
-            elif command -v clang >/dev/null 2>&1; then
-              clang --version
-            else
-              echo "WARNING: Clang is not directly available in PATH."
-            fi
-
-            echo ""
-            echo "Docker build environment: PASSED"
+            echo "Docker environment: VERIFIED"
           '
 
-      # --------------------------------------------------
-      # 9. Build MediaX ARM64 Bootstrap
-      # --------------------------------------------------
-      - name: Build MediaX ARM64 Bootstrap
-        run: |
-          set -euo pipefail
+      # ================================================
+      # 10. BUILD BOOTSTRAP WITH CLEAN LOGS
+      # ================================================
 
-          ./scripts/run-docker.sh \
+      - name: Build MediaX ARM64 Bootstrap
+        env:
+          TERMUX_QUIET_BUILD: "true"
+        run: |
+          set -uo pipefail
+
+          LOG="mediax-logs/bootstrap-build.log"
+
+          echo ""
+          echo "======================================"
+          echo "       MEDIAX BUILD STARTED"
+          echo "======================================"
+          echo ""
+
+          if ./scripts/run-docker.sh \
             ./scripts/build-bootstraps.sh \
             --architectures aarch64 \
             --no-build-unneeded-subpackages \
-            --packages-post-additional python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync
+            --packages-post-additional python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync \
+            > "$LOG" 2>&1; then
 
-      # --------------------------------------------------
-      # 10. Verify bootstrap archive
-      # --------------------------------------------------
-      - name: Verify MediaX Bootstrap Archive
+            echo ""
+            echo "======================================"
+            echo "       BUILD SUCCESSFUL"
+            echo "======================================"
+            echo ""
+            echo "MediaX ARM64 Bootstrap created."
+
+          else
+            STATUS=$?
+
+            echo ""
+            echo "======================================"
+            echo "          BUILD FAILED"
+            echo "======================================"
+            echo ""
+            echo "Exit code: $STATUS"
+
+            echo ""
+            echo "========== ERROR SUMMARY =========="
+
+            grep -niE \
+              'error:|fatal:|ERROR:|Wrong checksum|Failed to build|exited with exit code|No such file|Permission denied|not found|undefined reference|FAILED' \
+              "$LOG" | tail -n 150 || true
+
+            echo ""
+            echo "========== LAST 250 LOG LINES =========="
+
+            tail -n 250 "$LOG"
+
+            echo ""
+            echo "Full log is available in the Actions artifacts."
+
+            exit "$STATUS"
+          fi
+
+      # ================================================
+      # 11. VERIFY BOOTSTRAP
+      # ================================================
+
+      - name: Verify MediaX Bootstrap
         run: |
           set -euo pipefail
 
           FILE="bootstrap-aarch64.zip"
 
           if [ ! -f "$FILE" ]; then
-            echo "ERROR: Bootstrap archive was not found."
+            echo "ERROR: Bootstrap archive not found."
+
             find . -maxdepth 4 -name 'bootstrap-*.zip' -print
+
             exit 1
           fi
 
@@ -301,19 +405,19 @@ jobs:
             exit 1
           fi
 
-          unzip -t "$FILE"
+          unzip -t "$FILE" > mediax-logs/archive-check.log 2>&1
 
           echo ""
-          echo "Bootstrap archive:"
+          echo "Bootstrap archive: VERIFIED"
           ls -lh "$FILE"
 
           echo ""
-          echo "SHA256:"
           sha256sum "$FILE"
 
-      # --------------------------------------------------
-      # 11. Upload artifact
-      # --------------------------------------------------
+      # ================================================
+      # 12. UPLOAD BOOTSTRAP
+      # ================================================
+
       - name: Upload MediaX ARM64 Bootstrap
         uses: actions/upload-artifact@v4
         with:
@@ -323,11 +427,34 @@ jobs:
           compression-level: 0
           retention-days: 30
 
-      # --------------------------------------------------
-      # 12. Build summary
-      # --------------------------------------------------
-      - name: Build Summary
+      # ================================================
+      # 13. UPLOAD COMPLETE LOGS
+      # ================================================
+
+      - name: Upload Complete Build Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaX-Complete-Build-Logs
+          path: mediax-logs/
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 7
+
+      # ================================================
+      # 14. SUCCESS SUMMARY
+      # ================================================
+
+      - name: MediaX Build Summary
         if: success()
         run: |
-          echo "MediaX ARM64 Bootstrap build successful."
-          echo "Artifact: MediaX-ARM64-Bootstrap"
+          echo ""
+          echo "======================================"
+          echo "       MEDIAX BUILD SUCCESSFUL"
+          echo "======================================"
+          echo ""
+          echo "Architecture : ARM64"
+          echo "Bootstrap    : bootstrap-aarch64.zip"
+          echo "Artifact     : MediaX-ARM64-Bootstrap"
+          echo ""
+          echo "Complete logs are also available."
