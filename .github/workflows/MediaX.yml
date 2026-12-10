@@ -19,7 +19,7 @@ jobs:
 
     steps:
       # --------------------------------------------------
-      # 1. Checkout official Termux packages source
+      # 1. Checkout build source
       # --------------------------------------------------
       - name: Checkout Official Termux Source
         uses: actions/checkout@v4
@@ -29,7 +29,55 @@ jobs:
           fetch-depth: 1
 
       # --------------------------------------------------
-      # 2. Verify source files
+      # 2. Restrict repositories to Termux main packages
+      # --------------------------------------------------
+      - name: Configure MediaX Build Repositories
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          path = Path("repo.json")
+          data = json.loads(path.read_text())
+
+          if "packages" not in data:
+              raise SystemExit("ERROR: Main packages repository is missing.")
+
+          removed = []
+
+          for name in ("root-packages", "x11-packages"):
+              if name in data:
+                  del data[name]
+                  removed.append(name)
+
+          path.write_text(json.dumps(data, indent=2) + "\n")
+
+          print("Enabled repositories:")
+          for name in data:
+              if name != "pkg_format":
+                  print(f"- {name}")
+
+          print("Disabled repositories:")
+          for name in removed:
+              print(f"- {name}")
+
+          if set(data.keys()) - {"pkg_format", "packages"}:
+              raise SystemExit("ERROR: Unexpected repository remains.")
+          PY
+
+          python3 - <<'PY'
+          import json
+          data = json.load(open("repo.json"))
+          assert "packages" in data
+          assert "x11-packages" not in data
+          assert "root-packages" not in data
+          print("Repository configuration: PASSED")
+          PY
+
+      # --------------------------------------------------
+      # 3. Verify source
       # --------------------------------------------------
       - name: Verify Official Source
         run: |
@@ -46,10 +94,13 @@ jobs:
           grep -Fq 'TERMUX_NDK_VERSION_NUM:="28"' scripts/properties.sh
           grep -Fq 'TERMUX_NDK_REVISION:="c"' scripts/properties.sh
 
+          grep -Fq -- '--packages-post-additional' scripts/build-bootstraps.sh
+          grep -Fq -- '--no-build-unneeded-subpackages' scripts/build-bootstraps.sh
+
           echo "Official source verification: PASSED"
 
       # --------------------------------------------------
-      # 3. Configure MediaX identity
+      # 4. Configure MediaX identity
       # --------------------------------------------------
       - name: Configure MediaX Identity
         run: |
@@ -87,9 +138,9 @@ jobs:
           echo "MediaX identity configuration: PASSED"
 
       # --------------------------------------------------
-      # 4. Validate build scripts
+      # 5. Validate scripts
       # --------------------------------------------------
-      - name: Validate Official Build Scripts
+      - name: Validate Build Scripts
         run: |
           set -euo pipefail
 
@@ -99,12 +150,10 @@ jobs:
           bash -n scripts/build/termux_download.sh
           sh -n scripts/run-docker.sh
 
-          grep -Fq -- '--packages-post-additional' scripts/build-bootstraps.sh
-
           echo "Build scripts validation: PASSED"
 
       # --------------------------------------------------
-      # 5. Install Android SDK and NDK
+      # 6. Install Android SDK and NDK
       # --------------------------------------------------
       - name: Install Official Android SDK and NDK
         run: |
@@ -115,7 +164,7 @@ jobs:
           echo "Android SDK and NDK setup completed."
 
       # --------------------------------------------------
-      # 6. Verify NDK installation
+      # 7. Verify NDK
       # --------------------------------------------------
       - name: Verify Android NDK Installation
         run: |
@@ -158,7 +207,7 @@ jobs:
           '
 
       # --------------------------------------------------
-      # 7. Verify Docker build environment
+      # 8. Verify Docker environment
       # --------------------------------------------------
       - name: Verify Docker Build Environment
         run: |
@@ -188,9 +237,24 @@ jobs:
             done
 
             echo ""
-            echo "Checking Android NDK compiler..."
+            echo "Checking enabled repositories..."
 
             source scripts/properties.sh
+
+            printf "%s\n" "${TERMUX_PACKAGES_DIRECTORIES[@]}"
+
+            if [[ " ${TERMUX_PACKAGES_DIRECTORIES[*]} " == *" x11-packages "* ]]; then
+              echo "ERROR: X11 repository is still enabled."
+              exit 1
+            fi
+
+            if [[ " ${TERMUX_PACKAGES_DIRECTORIES[*]} " == *" root-packages "* ]]; then
+              echo "ERROR: Root repository is still enabled."
+              exit 1
+            fi
+
+            echo ""
+            echo "Checking NDK compiler..."
 
             if [ -x "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" ]; then
               "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
@@ -198,7 +262,6 @@ jobs:
               clang --version
             else
               echo "WARNING: Clang is not directly available in PATH."
-              echo "The actual bootstrap build will validate the configured toolchain."
             fi
 
             echo ""
@@ -206,7 +269,7 @@ jobs:
           '
 
       # --------------------------------------------------
-      # 8. Build ARM64 bootstrap
+      # 9. Build MediaX ARM64 Bootstrap
       # --------------------------------------------------
       - name: Build MediaX ARM64 Bootstrap
         run: |
@@ -215,10 +278,11 @@ jobs:
           ./scripts/run-docker.sh \
             ./scripts/build-bootstraps.sh \
             --architectures aarch64 \
+            --no-build-unneeded-subpackages \
             --packages-post-additional python-yt-dlp,ffmpeg,aria2,git,openssh,jq,nodejs,rsync
 
       # --------------------------------------------------
-      # 9. Verify bootstrap archive
+      # 10. Verify bootstrap archive
       # --------------------------------------------------
       - name: Verify MediaX Bootstrap Archive
         run: |
@@ -228,9 +292,7 @@ jobs:
 
           if [ ! -f "$FILE" ]; then
             echo "ERROR: Bootstrap archive was not found."
-
             find . -maxdepth 4 -name 'bootstrap-*.zip' -print
-
             exit 1
           fi
 
@@ -250,7 +312,7 @@ jobs:
           sha256sum "$FILE"
 
       # --------------------------------------------------
-      # 10. Upload artifact
+      # 11. Upload artifact
       # --------------------------------------------------
       - name: Upload MediaX ARM64 Bootstrap
         uses: actions/upload-artifact@v4
@@ -262,7 +324,7 @@ jobs:
           retention-days: 30
 
       # --------------------------------------------------
-      # 11. Build summary
+      # 12. Build summary
       # --------------------------------------------------
       - name: Build Summary
         if: success()
